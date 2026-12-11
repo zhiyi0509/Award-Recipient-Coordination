@@ -457,28 +457,85 @@ function renderMap(hl) {
   const type = S().mapType, tg = mapTargets();
   const cls = a => st[a.code]?.s || '';
   const legend = `<div class="legend"><span><i style="background:var(--saf)"></i>要請出</span><span><i style="background:var(--ok)"></i>已帶出</span><span><i style="background:var(--bad)"></i>找不到／查詢中</span></div>`;
-  const hlP = hl && SEATP[hl];
-  let head = `<h2>席位圖</h2><p class="muted">${hlP ? `正在找：<b>${esc(hlP.name)}</b> 席位 <b>${esc(hl)}</b>` : `標出拉班範圍內要請出的 ${tg.length} 人${me() && me().mode === 'zone' ? '（只顯示我的區域）' : ''}`}</p>${legend}`;
+  const hlP = hl && P[pidOfCode(normSeat(hl))];
+  let head = `<h2>席位圖</h2><p class="muted">${hlP ? `正在找：<b>${esc(hlP.name)}</b> 席位 <b>${esc(hlP.seat)}</b>` : `標出拉班範圍內要請出的 ${tg.length} 人${me() && me().mode === 'zone' ? '（只顯示我的區域）' : ''}`}</p>${legend}`;
   if (type === '圖片' && mapImg) {
     const dots = tg.map(a => { const pos = seatPos(a.seat); return pos ? `<span class="dot ${cls(a)}" style="left:${pos.x * 100}%;top:${pos.y * 100}%" data-p="${esc(a.pid)}" title="${esc(a.seat)}"></span>` : ''; }).join('');
-    const hp = hl && seatPos(hl);
+    const hp = hlP && seatPos(hlP.seat);
     $('#main').innerHTML = head + `<div class="tools"><button class="btn" id="zo">－</button><button class="btn" id="zi">＋ 放大</button></div>
       <div class="mapbox" id="mb"><div class="mapin" style="width:${zoom * 100}%"><img src="${esc(mapImg.src)}" alt="席位圖">${dots}${hp ? `<span class="dot hl" id="hl" style="left:${hp.x * 100}%;top:${hp.y * 100}%"></span>` : ''}</div></div>
       ${hl && !hp ? '<p class="warn">這一排還沒在後台標位置。</p>' : ''}`;
     $('#zi').onclick = () => { zoom = Math.min(5, zoom * 1.5); render(); }; $('#zo').onclick = () => { zoom = Math.max(1, zoom / 1.5); render(); };
     const h = $('#hl'); if (h) setTimeout(() => h.scrollIntoView({ block: 'center', inline: 'center' }), 50);
   } else if (type === 'Excel' && boot.grid) {
-    const want = {}; tg.forEach(a => (want[a.seat] = cls(a) || 'want'));
-    const rows = boot.grid.map(r => { let first = true; return '<tr>' + r.map(v => { v = String(v || '').trim();
-      if (M.CODE_RE.test(v)) { const p = SEATP[v], full = v === hl || first; first = false;   // 每排第一個座位顯示完整號碼
-        return `<td class="s ${v === hl ? 'hl' : want[v] || ''}" ${p ? `data-p="${esc(p.id)}"` : ''} title="${esc(v)}">${esc(full ? v : v.split('-')[2])}</td>`; }
-      return v ? `<td class="l">${esc(v)}</td>` : '<td></td>'; }).join('') + '</tr>'; }).join('');
-    $('#main').innerHTML = head + `<div class="mapbox"><table class="grid">${rows}</table></div><p class="muted">格子裡是座位號碼末碼；點座位看是誰。</p>`;
-    const h = document.querySelector('td.hl'); if (h) setTimeout(() => h.scrollIntoView({ block: 'center', inline: 'center' }), 50);
+    return renderGridMap(hl, tg, head);
   } else {
-    $('#main').innerHTML = `<h2>席位圖</h2><p class="empty">後台還沒設定席位圖。${hlP ? `<br><br>要找的人：<b>${esc(hlP.name)}</b>，席位 <b style="font-size:28px">${esc(hl)}</b>` : ''}</p>`;
+    const hp = hl && pidOfCode(normSeat(hl));
+    $('#main').innerHTML = `<h2>席位圖</h2><p class="empty">後台還沒設定席位圖。</p>${hp ? `<div class="where"><div><div>${esc(P[hp].name)} 的席位</div><b>${esc(P[hp].seat)}</b></div><div><button class="btn" data-p="${esc(hp)}">看全部資料</button></div></div>` : ''}`;
   }
   bind();
+}
+
+/* Excel 座位表：每格顯示完整號碼、自動縮放到畫面寬度、點任何一格都顯示是誰 */
+let gridZoom = 1;
+function tidyGrid(grid) {
+  const rows = grid.map(r => r.map(v => { const n = normSeat(v); return M.CODE_RE.test(n) ? n : String(v ?? '').trim(); }));
+  const w = Math.max(0, ...rows.map(r => r.length));
+  const used = Array.from({ length: w }, (_, c) => rows.some(r => r[c]));   // 去掉整欄空白
+  const out = []; let blank = 0;
+  rows.forEach(r => {
+    const row = r.filter((_, c) => used[c]);
+    if (row.every(v => !v)) { if (out.length && blank++ === 0) out.push(null); }   // 連續空白列只留一條走道
+    else { blank = 0; out.push(row); }
+  });
+  while (out.length && out[out.length - 1] === null) out.pop();
+  return { rows: out, cols: used.filter(Boolean).length };
+}
+function renderGridMap(hl, tg, head) {
+  const g = tidyGrid(boot.grid);
+  const hp = hl ? pidOfCode(normSeat(hl)) : '';
+  // 座位表上可能填席位號碼，也可能填獎項編號：這個人的所有號碼都算
+  const hlSet = new Set(hp ? [P[hp].seat, ...P[hp].codes] : hl ? [normSeat(hl)] : []);
+  const wantByPid = {}; tg.forEach(a => (wantByPid[a.pid] = st[a.code]?.s || 'want'));
+  let found = 0;
+  const cell = v => {
+    if (!v) return '<td></td>';
+    if (!M.CODE_RE.test(v)) return `<td class="l">${esc(v)}</td>`;
+    const pid = pidOfCode(v), on = hlSet.has(v);
+    if (on) found++;
+    const c = on ? 'hl' : pid ? (wantByPid[pid] || '') : 'none';
+    return `<td class="s ${c}" data-cell="${esc(v)}"${on && found === 1 ? ' id="hlc"' : ''}>${esc(v)}</td>`;
+  };
+  const body = g.rows.map(r => r ? '<tr>' + r.map(cell).join('') + '</tr>' : `<tr class="aisle"><td colspan="${g.cols}"></td></tr>`).join('');
+  const lost = hl && !found;
+  $('#main').innerHTML = head +
+    (lost ? `<div class="where" style="background:var(--badbg);color:var(--bad)"><div><div>座位表上找不到</div><b>${esc(hp ? P[hp].seat : hl)}</b></div><div>${hp ? `${esc(P[hp].name)} 的席位與獎項編號（${esc(P[hp].codes.join('、'))}）都不在座位表上，請組長在後台更新座位表。<br><button class="btn" data-p="${esc(hp)}" style="margin-top:6px">看他的全部資料</button>` : '這個號碼不在座位表上。'}</div></div>` : '') +
+    `<div class="tools"><button class="btn" id="gzfit">符合畫面</button><button class="btn" id="gzout">－ 縮小</button><button class="btn" id="gzin">＋ 放大</button>${hl ? '<a class="btn" href="#map">清除標示</a>' : ''}</div>
+    <div class="mapbox" id="gbox"><table class="grid" id="gtab">${body}</table></div>
+    <p class="muted">點任何一個座位，看坐的是誰。虛線框＝拉班表裡沒有這個號碼（來賓席或號碼有誤）。</p>`;
+  const fit = () => {
+    const box = $('#gbox'), tab = $('#gtab'); if (!box || !tab) return;
+    // 先算出剛好塞滿畫面的格寬，再乘上放大倍數；字級跟著格子大小走
+    const cw = Math.max(34, Math.floor((box.clientWidth - 8) / Math.max(1, g.cols)) - 2) * gridZoom;
+    tab.style.setProperty('--cw', cw + 'px');
+    tab.style.setProperty('--cf', Math.max(9, Math.min(16, cw / 5.2)) + 'px');
+  };
+  fit();
+  const gbox = $('#gbox'); if (window.ResizeObserver && gbox) { const gro = new ResizeObserver(fit); gro.observe(gbox); }
+  $('#gzfit').onclick = () => { gridZoom = 1; fit(); };
+  $('#gzout').onclick = () => { gridZoom = Math.max(1, gridZoom / 1.4); fit(); };
+  $('#gzin').onclick = () => { gridZoom = Math.min(4, gridZoom * 1.4); fit(); const h = $('#hlc'); if (h) h.scrollIntoView({ block: 'center', inline: 'center' }); };
+  $$('#gtab td[data-cell]').forEach(td => td.onclick = () => seatInfo(td.dataset.cell));
+  const h = $('#hlc'); if (h) setTimeout(() => h.scrollIntoView({ block: 'center', inline: 'center' }), 60);
+  bind();
+}
+function seatInfo(code) {
+  const pid = pidOfCode(code);
+  if (pid) return openPerson(pid, code);
+  $('#sheet').innerHTML = `<button class="x" id="cx" aria-label="關閉">×</button><h3>${esc(code)}</h3>
+    <p>拉班表裡沒有這個號碼的受獎人。</p><p class="muted">可能是來賓席、預留座位，或座位表上的號碼打錯了。</p>`;
+  $('#cx').onclick = () => $('#dlg').close();
+  if (!$('#dlg').open) $('#dlg').showModal();
 }
 
 /* ---------- 資料待確認 ---------- */
@@ -598,9 +655,10 @@ function checkGrid(rows) {
   const clean = rows.map(r => r.map(v => { const n = normSeat(v); return M.CODE_RE.test(n) ? n : String(v ?? '').trim(); }));
   const seen = {}, dup = new Set();
   clean.flat().forEach(v => { if (M.CODE_RE.test(v)) { if (seen[v]) dup.add(v); seen[v] = 1; } });
-  const need = D.people.map(p => p.seat);
-  const missing = need.filter(s => !seen[s]).sort(M.cmpCode);
-  const extra = Object.keys(seen).filter(s => !SEATP[s]).sort(M.cmpCode);
+  // 座位表上填席位號碼或任何一個獎項編號都算找得到這個人
+  const need = D.people;
+  const missing = need.filter(p => !seen[p.seat] && !p.codes.some(c => seen[c])).map(p => p.seat).sort(M.cmpCode);
+  const extra = Object.keys(seen).filter(s => !pidOfCode(s)).sort(M.cmpCode);
   // 去掉最後面整列、整欄都空白的部分
   let h = clean.length; while (h && clean[h - 1].every(v => !v)) h--;
   let w = Math.max(0, ...clean.slice(0, h).map(r => { let i = r.length; while (i && !r[i - 1]) i--; return i; }));
@@ -633,7 +691,7 @@ function gridPanel() {
         ${r.dup.length ? `<li class="warn">重複的號碼（同一號出現兩次以上）：${listOut(r.dup)}</li>` : ''}
         ${r.extra.length ? `<li class="muted">座位表上有、但拉班表沒有對應受獎人（例如來賓席，不影響）：${listOut(r.extra, 15)}</li>` : ''}
       </ul>
-      <div class="mapbox" style="max-height:40svh"><table class="grid">${r.rows.slice(0, 80).map(row => '<tr>' + row.map(v => M.CODE_RE.test(v) ? `<td class="s ${SEATP[v] ? '' : 'want'}" title="${esc(v)}">${esc(v.split('-')[2])}</td>` : v ? `<td class="l">${esc(v)}</td>` : '<td></td>').join('') + '</tr>').join('')}</table></div>
+      <div class="mapbox" style="max-height:40svh"><table class="grid" style="--cw:56px;--cf:11px">${r.rows.slice(0, 80).map(row => '<tr>' + row.map(v => M.CODE_RE.test(v) ? `<td class="s ${pidOfCode(v) ? '' : 'none'}" title="${esc(v)}">${esc(v)}</td>` : v ? `<td class="l">${esc(v)}</td>` : '<td></td>').join('') + '</tr>').join('')}</table></div>
       ${r.rows.length > 80 ? '<p class="muted">預覽只顯示前 80 列。</p>' : ''}
       <div class="tools"><button class="btn pri" id="gu" ${r.seats ? '' : 'disabled'}>${r.missing.length || r.dup.length ? '仍要使用這份座位表' : '確認使用這份座位表'}</button><button class="btn" id="gc">取消</button></div>
       <p class="muted">確認後會寫入試算表「席位圖」分頁（舊的會先備份），所有人的手機會自動更新。</p></div>`;

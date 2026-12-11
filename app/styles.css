@@ -96,8 +96,11 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 .line{position:absolute;height:3px;background:var(--saf);transform-origin:0 50%;opacity:.7}
 @keyframes pulse{50%{box-shadow:0 0 0 14px transparent}}
 @media(prefers-reduced-motion:reduce){.dot.hl{animation:none}}
-.grid{border-collapse:separate;border-spacing:2px;font-size:11px}
-.grid td{min-width:30px;height:28px;text-align:center;border-radius:4px;padding:0 2px;white-space:nowrap}
+.grid{border-collapse:separate;border-spacing:2px;font-size:var(--cf,12px);--cw:52px;margin:0 auto}
+.grid td{width:var(--cw);min-width:var(--cw);max-width:var(--cw);height:calc(var(--cw)*.62);text-align:center;border-radius:4px;padding:0 1px;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.grid tr.aisle td{height:10px;background:none}
+.grid td.s.none{background:none;border:1px dashed var(--line);color:var(--mute)}
+.grid td.s:hover{outline:2px solid var(--ink)}
 .grid td.s{background:var(--line);cursor:pointer;font-variant-numeric:tabular-nums}
 .grid td.s.out{background:var(--ok);color:var(--bg)}.grid td.s.miss{background:var(--bad);color:var(--bg)}.grid td.s.want{background:var(--saf);color:var(--bg)}
 .grid td.s.hl{outline:3px solid var(--bad);outline-offset:1px;background:var(--bad);color:#fff;font-weight:900}
