@@ -25,7 +25,7 @@
 App 本體放在 GitHub Pages（程式碼公開，**不含任何受獎人資料**）。給工作人員的連結格式是：
 
 ```
-https://zhiyi0509.github.io/award-recipient-coordination/app/?api=剛剛複製的網址
+https://zhiyi0509.github.io/Award-Recipient-Coordination/app/?api=剛剛複製的網址
 ```
 
 工作人員打開連結 → 輸入活動碼 → 選自己的名字。手機瀏覽器選「加入主畫面」，以後就像 App 一樣開，沒網路也打得開。
@@ -34,7 +34,7 @@ https://zhiyi0509.github.io/award-recipient-coordination/app/?api=剛剛複製�
 後台是另一個網址，只給組長與管理者：
 
 ```
-https://zhiyi0509.github.io/award-recipient-coordination/app/admin.html?api=剛剛複製的網址
+https://zhiyi0509.github.io/Award-Recipient-Coordination/app/admin.html?api=剛剛複製的網址
 ```
 
 - 後台只接受**管理碼**，輸入活動碼會被擋下。
