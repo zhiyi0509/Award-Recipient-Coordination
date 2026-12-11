@@ -1,4 +1,4 @@
-/* 拉班助手 — 前端
+/* 拉班夥伴 — 前端
  * 同步：每 3 秒向 Google 試算表後端拉一次更新；按鈕先存在手機（離線佇列），連線後補傳。
  * 離線：資料、席位圖、佇列都存在手機；service worker 讓沒網路也能開啟。 */
 {
@@ -807,7 +807,7 @@ function toast(msg) {
 async function showLogin(msg) {
   $('#hdr').hidden = true;
   const demo = await ensureDemo();
-  $('#main').innerHTML = `<form class="login" id="lf"><h2>${MODE === 'admin' ? '拉班後台' : '拉班助手'}</h2>${MODE === 'admin' ? '<p class="muted">只限組長與管理者。拉班人員請用一般的拉班助手連結。</p>' : ''}
+  $('#main').innerHTML = `<form class="login" id="lf"><h2>${MODE === 'admin' ? '拉班後台' : '拉班夥伴'}</h2>${MODE === 'admin' ? '<p class="muted">只限組長與管理者。拉班人員請用一般的拉班夥伴連結。</p>' : ''}
     ${msg ? `<p class="warn">${esc(msg)}</p>` : ''}
     ${!cfg.api || cfg.api === 'demo' ? `<label class="muted">系統網址（請向典禮組索取，或直接開啟他們給的連結）<input id="api" style="font-size:15px;letter-spacing:0;text-align:left" value="${esc(cfg.api === 'demo' ? '' : cfg.api || '')}" placeholder="https://script.google.com/macros/s/…/exec"></label>` : ''}
     <label class="muted">${MODE === 'admin' ? '管理碼' : '活動碼'}<input id="key" inputmode="numeric" autocomplete="off" value=""></label>

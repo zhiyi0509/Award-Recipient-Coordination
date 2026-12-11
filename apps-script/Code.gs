@@ -1,5 +1,5 @@
 /**
- * 拉班助手 — Google 試算表後端（Apps Script Web App）
+ * 拉班夥伴 — Google 試算表後端（Apps Script Web App）
  *
  * 安裝：試算表 → 擴充功能 → Apps Script → 貼上本檔 → 執行 setup() 一次 →
  *       部署 → 新增部署作業 → 網頁應用程式（執行身分：我；存取權：所有人）
@@ -178,7 +178,7 @@ function mark_(ops) {
 /* ---------------- 後台 ---------------- */
 function adminSave_(set, who) {
   const ss = SpreadsheetApp.getActive();
-  ss.toast('後台設定由「' + who + '」更新', '拉班助手', 5);
+  ss.toast('後台設定由「' + who + '」更新', '拉班夥伴', 5);
   if (set.current != null) writeSetting_('目前梯次', set.current);
   if (set.ahead != null) writeSetting_('提前梯數', Math.max(0, Math.min(20, Number(set.ahead) || 0)));
   if (set.mapType != null) writeSetting_('席位圖類型', set.mapType);
@@ -218,7 +218,7 @@ function uploadGrid_(rows, who) {
     sh.clear();
     sh.getRange(1, 1, data.length, w).setNumberFormat('@').setValues(data).setHorizontalAlignment('center');
     writeSetting_('席位圖類型', 'Excel');
-    ss.toast('座位表由「' + who + '」上傳', '拉班助手', 5);
+    ss.toast('座位表由「' + who + '」上傳', '拉班夥伴', 5);
   } finally { lock.releaseLock(); }
   bump_('sv');
   return Object.assign({ ok: true }, state_(readSettings_()));
