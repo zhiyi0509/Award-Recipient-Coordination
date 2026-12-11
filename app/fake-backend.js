@@ -7,8 +7,8 @@
     let db = Object.assign({ staff: [], zones: [], points: [], log: [], sv: 1, map: null }, opts.saved || {});
     if (opts.saved && opts.saved.S) Object.assign(S, opts.saved.S);
     const persist = () => opts.onChange && opts.onChange(Object.assign({}, db, { S }));
-    const grid = sheets['席位圖'] || null;
-    const state = () => ({ sv: db.sv, settings: { current: S['目前梯次'], ahead: +S['提前梯數'], mapType: S['席位圖類型'], mapFile: S['席位圖檔案ID'] }, staff: db.staff, zones: db.zones, points: db.points });
+    if (db.grid === undefined) db.grid = sheets['席位圖'] || null;
+    const state = () => ({ sv: db.sv, grid: db.grid, settings: { current: S['目前梯次'], ahead: +S['提前梯數'], mapType: S['席位圖類型'], mapFile: S['席位圖檔案ID'] }, staff: db.staff, zones: db.zones, points: db.points });
     const awardSheets = () => Object.fromEntries(Object.entries(sheets).filter(([n]) => n === '總表' || /^[A-Z]-/.test(n)));
     const op = r => ({ t: r[0], code: r[1], s: r[2], by: r[3], id: r[4] });
     return function handle(p) {
@@ -16,10 +16,10 @@
       const role = mgr || p.k === S['管理碼'] ? 'admin' : p.k === S['活動碼'] ? 'staff' : '';
       if (!role) return { ok: false, err: 'bad_code' };
       const adminName = mgr ? mgr.name : role === 'admin' ? '總管理者' : '';
-      if (['admin', 'uploadMap', 'reset'].includes(p.a) && role !== 'admin') return { ok: false, err: 'admin_only' };
+      if (['admin', 'uploadMap', 'uploadGrid', 'reset'].includes(p.a) && role !== 'admin') return { ok: false, err: 'admin_only' };
       const log = db.log;
       switch (p.a) {
-        case 'boot': return Object.assign({ ok: true, role, adminName, sheets: awardSheets(), grid, ver: log.length, ops: log.map(op) }, state());
+        case 'boot': return Object.assign({ ok: true, role, adminName, sheets: awardSheets(), ver: log.length, ops: log.map(op) }, state());
         case 'poll': {
           const v = +p.v || 0;
           if (v > log.length) return Object.assign({ ok: true, reset: true, ver: log.length, ops: log.map(op) }, state());
@@ -40,6 +40,9 @@
           db.sv++; persist(); return Object.assign({ ok: true }, state());
         }
         case 'uploadMap': db.map = { mime: p.mime, b64: p.b64 }; S['席位圖檔案ID'] = 'f' + Date.now(); S['席位圖類型'] = '圖片'; db.sv++; persist(); return { ok: true, file: S['席位圖檔案ID'] };
+        case 'uploadGrid':
+          if (!Array.isArray(p.rows) || !p.rows.length) return { ok: false, err: 'bad_grid' };
+          db.grid = p.rows; S['席位圖類型'] = 'Excel'; db.sv++; persist(); return Object.assign({ ok: true }, state());
         case 'map': return db.map ? Object.assign({ ok: true, file: S['席位圖檔案ID'] }, db.map) : { ok: false, err: 'no_map' };
         case 'reset': db.log = []; db.sv++; persist(); return { ok: true, ver: 0 };
       }

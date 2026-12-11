@@ -62,12 +62,13 @@ function handle_(p) {
     const adminName = mgr ? mgr[0] : isMaster ? '總管理者' : '';
     const need = r => { if (r === 'admin' && role !== 'admin') throw new Error('admin_only'); };
     switch (p.a) {
-      case 'boot': return out_(Object.assign({ ok: true, role, adminName, sheets: readAwardSheets_(), grid: readGrid_() }, state_(s), statusAll_()));
+      case 'boot': return out_(Object.assign({ ok: true, role, adminName, sheets: readAwardSheets_() }, state_(s), statusAll_()));
       case 'poll': return out_(poll_(Number(p.v || 0), Number(p.sv || 0), s));
       case 'mark': return out_(mark_(p.ops || []));
       case 'map': return out_(mapImage_(s));
       case 'admin': need('admin'); return out_(adminSave_(p.set || {}, adminName));
       case 'uploadMap': need('admin'); return out_(uploadMap_(p.mime, p.b64));
+      case 'uploadGrid': need('admin'); return out_(uploadGrid_(p.rows, adminName));
       case 'reset': need('admin'); return out_(reset_());
       default: return out_({ ok: false, err: 'bad_action' });
     }
@@ -110,6 +111,7 @@ function state_(s) {
     settings: { current: s['目前梯次'] || '', ahead: Number(s['提前梯數'] || 3), mapType: s['席位圖類型'] || '無', mapFile: s['席位圖檔案ID'] || '' },
     staff: rows_(SH.staff).map(r => ({ name: r[0], mode: r[1] === '區域' ? 'zone' : 'batch', scope: list_(r[2]) })),
     zones: rows_(SH.zone).map(r => ({ name: r[0], groups: list_(r[1]) })),
+    grid: readGrid_(),
     points: rows_(SH.pts).map(r => ({ g: r[0], x1: +r[1], y1: +r[2], x2: +r[3], y2: +r[4] })),
   };
 }
@@ -200,6 +202,25 @@ function uploadMap_(mime, b64) {
   writeSetting_('席位圖類型', '圖片');
   bump_('sv');
   return { ok: true, file: f.getId() };
+}
+function uploadGrid_(rows, who) {
+  if (!Array.isArray(rows) || !rows.length || rows.length > 500) throw new Error('bad_grid');
+  const w = Math.min(300, Math.max(...rows.map(r => (Array.isArray(r) ? r.length : 0))));
+  if (!w) throw new Error('bad_grid');
+  const data = rows.map(r => Array.from({ length: w }, (_, i) => String((r && r[i]) ?? '').slice(0, 50)));
+  const ss = SpreadsheetApp.getActive();
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    let sh = ss.getSheetByName(SH.grid);
+    if (sh && sh.getLastRow()) sh.copyTo(ss).setName('席位圖備份_' + Utilities.formatDate(new Date(), 'Asia/Taipei', 'MMdd_HHmm'));
+    if (!sh) sh = ss.insertSheet(SH.grid);
+    sh.clear();
+    sh.getRange(1, 1, data.length, w).setNumberFormat('@').setValues(data).setHorizontalAlignment('center');
+    writeSetting_('席位圖類型', 'Excel');
+    ss.toast('座位表由「' + who + '」上傳', '拉班助手', 5);
+  } finally { lock.releaseLock(); }
+  bump_('sv');
+  return Object.assign({ ok: true }, state_(readSettings_()));
 }
 function mapImage_(s) {
   const id = s['席位圖檔案ID'];

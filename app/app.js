@@ -51,7 +51,7 @@ function applyBoot(b) {
   D.batches.forEach(x => (B[x.id] = x));
   D.pairs.forEach(([x, y]) => { PAIR[x] = y; PAIR[y] = x; });
 }
-function applyState(r) { ['sv', 'settings', 'staff', 'zones', 'points'].forEach(k => { if (r[k] !== undefined) boot[k] = r[k]; }); saveBoot(); }
+function applyState(r) { ['sv', 'settings', 'staff', 'zones', 'points', 'grid'].forEach(k => { if (r[k] !== undefined) boot[k] = r[k]; }); saveBoot(); }
 function saveBoot() { if (!save('lb-boot', boot)) { /* 太大存不下時至少保留設定 */ } }
 function rebuildStatus() {
   st = {};
@@ -314,9 +314,10 @@ function renderMap(hl) {
     const h = $('#hl'); if (h) setTimeout(() => h.scrollIntoView({ block: 'center', inline: 'center' }), 50);
   } else if (type === 'Excel' && boot.grid) {
     const want = {}; tg.forEach(a => (want[a.seat] = cls(a) || 'want'));
-    const rows = boot.grid.map(r => '<tr>' + r.map(v => { v = String(v || '').trim();
-      if (M.CODE_RE.test(v)) { const p = SEATP[v]; return `<td class="s ${v === hl ? 'hl' : want[v] || ''}" ${p ? `data-p="${esc(p.id)}"` : ''} title="${esc(v)}">${esc(v === hl ? v : v.split('-')[2])}</td>`; }
-      return v ? `<td class="l">${esc(v)}</td>` : '<td></td>'; }).join('') + '</tr>').join('');
+    const rows = boot.grid.map(r => { let first = true; return '<tr>' + r.map(v => { v = String(v || '').trim();
+      if (M.CODE_RE.test(v)) { const p = SEATP[v], full = v === hl || first; first = false;   // 每排第一個座位顯示完整號碼
+        return `<td class="s ${v === hl ? 'hl' : want[v] || ''}" ${p ? `data-p="${esc(p.id)}"` : ''} title="${esc(v)}">${esc(full ? v : v.split('-')[2])}</td>`; }
+      return v ? `<td class="l">${esc(v)}</td>` : '<td></td>'; }).join('') + '</tr>'; }).join('');
     $('#main').innerHTML = head + `<div class="mapbox"><table class="grid">${rows}</table></div><p class="muted">格子裡是座位號碼末碼；點座位看是誰。</p>`;
     const h = document.querySelector('td.hl'); if (h) setTimeout(() => h.scrollIntoView({ block: 'center', inline: 'center' }), 50);
   } else {
@@ -377,7 +378,7 @@ function renderAdmin() {
   <div class="tools" id="svbar" style="position:sticky;bottom:calc(10px + env(safe-area-inset-bottom,0px))" ${dirtyAdmin ? '' : 'hidden'}><button class="btn pri" id="sv">儲存分工與區域</button></div>
   <div class="panel"><h3 style="margin-top:0">席位圖</h3>
     <div class="row">${['無', 'Excel', '圖片'].map(t => `<button class="btn ${S().mapType === t ? 'on' : ''}" data-mt="${t}">${t === 'Excel' ? 'Excel 座位表' : t === '圖片' ? '圖片／PDF' : '不使用'}</button>`).join('')}</div>
-    ${S().mapType === 'Excel' ? `<p class="muted">${boot.grid ? `已讀到試算表「席位圖」分頁，共 ${boot.grid.flat().filter(v => M.CODE_RE.test(String(v).trim())).length} 個座位。` : '試算表裡還沒有「席位圖」分頁：新增一個分頁取名「席位圖」，格子裡填座位號碼（例如 B-12-9），舞台、走道等直接打字。'}</p>` : ''}
+    ${S().mapType === 'Excel' ? gridPanel() : ''}
     ${S().mapType === '圖片' ? `<p class="muted">上傳會場平面圖（JPG、PNG 或 PDF 第一頁）。上傳後，逐排點「第一個座位」和「最後一個座位」，系統會自動推算中間每個座位的位置。已標 ${marked.size}/${groups.length} 排。</p>
       <div class="row"><input type="file" id="mf" accept="image/*,application/pdf"><span class="muted" id="mfs"></span></div>
       ${mapImg ? `<div class="row" style="margin-top:10px"><select id="mg">${groups.map(g => opt(g, markG, g + (marked.has(g) ? ' ✓' : ''))).join('')}</select><button class="btn pri" id="mstart">標這一排</button>${marked.size ? '<button class="btn" id="mclr">清除這排</button>' : ''}</div>
@@ -413,6 +414,7 @@ function renderAdmin() {
   $('#sv').onclick = () => { if (draft.staff.some(s => !s.name)) return toast('有工作人員沒填姓名'); post({ staff: draft.staff, zones: draft.zones.filter(z => z.name) }); };
   $$('[data-mt]').forEach(b => b.onclick = () => post({ mapType: b.dataset.mt }, '席位圖設定已更新'));
   const mf = $('#mf'); if (mf) mf.onchange = () => uploadMap(mf.files[0]);
+  bindGridPanel(post);
   const mg = $('#mg'); if (mg) mg.onchange = e => { markG = e.target.value; };
   const ms = $('#mstart'); if (ms) ms.onclick = () => { markG = $('#mg').value; markStep = 1; markP1 = null; render(); };
   const mc = $('#mclr'); if (mc) mc.onclick = () => { const g = $('#mg').value; draft.points = draft.points.filter(p => p.g !== g); post({ points: draft.points }, g + ' 已清除'); };
@@ -428,6 +430,92 @@ function renderAdmin() {
   $('#rl').onclick = () => start(true);
   $('#rs').onclick = async e => { const b = e.target; if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '確定清除？再按一次（紀錄會先備份）'; return; }
     try { const r = await call({ a: 'reset', k: cfg.key }, true); if (!r.ok) throw 0; serverOps = []; ver = 0; queue = []; save('lb-queue', queue); save('lb-ops', []); rebuildStatus(); toast('已清除，紀錄已備份在試算表'); sync(); } catch (x) { toast('清除失敗'); } };
+}
+/* ---------- Excel 座位表上傳 ---------- */
+let gridDraft = null;   // { file, sheets:{name: rows}, pick, rows, report }
+const normSeat = v => String(v ?? '').trim().toUpperCase().replace(/[－–—‐−ー]/g, '-').replace(/\s+/g, '');
+function loadXLSX() {
+  if (window.XLSX) return Promise.resolve();
+  return new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js'; s.onload = ok; s.onerror = () => no(new Error('讀取 Excel 的元件載入失敗，請確認網路')); document.head.appendChild(s); });
+}
+function checkGrid(rows) {
+  // 統一號碼寫法，並核對：哪些受獎人的席位不在座位表上、哪些重複
+  const clean = rows.map(r => r.map(v => { const n = normSeat(v); return M.CODE_RE.test(n) ? n : String(v ?? '').trim(); }));
+  const seen = {}, dup = new Set();
+  clean.flat().forEach(v => { if (M.CODE_RE.test(v)) { if (seen[v]) dup.add(v); seen[v] = 1; } });
+  const need = D.people.map(p => p.seat);
+  const missing = need.filter(s => !seen[s]).sort(M.cmpCode);
+  const extra = Object.keys(seen).filter(s => !SEATP[s]).sort(M.cmpCode);
+  // 去掉最後面整列、整欄都空白的部分
+  let h = clean.length; while (h && clean[h - 1].every(v => !v)) h--;
+  let w = Math.max(0, ...clean.slice(0, h).map(r => { let i = r.length; while (i && !r[i - 1]) i--; return i; }));
+  const trimmed = clean.slice(0, h).map(r => Array.from({ length: w }, (_, i) => r[i] || ''));
+  return { rows: trimmed, seats: Object.keys(seen).length, missing, extra, dup: [...dup].sort(M.cmpCode), need: need.length };
+}
+async function readGridFile(file) {
+  await loadXLSX();
+  const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+  const sheets = {};
+  wb.SheetNames.forEach(n => (sheets[n] = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: '', blankrows: true })));
+  const count = n => sheets[n].flat().filter(v => M.CODE_RE.test(normSeat(v))).length;
+  const pick = wb.SheetNames.slice().sort((a, b) => count(b) - count(a))[0];   // 自動選座位號碼最多的分頁
+  return { file: file.name, sheets, counts: Object.fromEntries(wb.SheetNames.map(n => [n, count(n)])), pick };
+}
+const listOut = (l, n = 30) => l.slice(0, n).map(esc).join('、') + (l.length > n ? ` …等 ${l.length} 個` : '');
+function gridPanel() {
+  const cur = boot.grid ? new Set(boot.grid.flat().map(v => String(v).trim()).filter(v => M.CODE_RE.test(v))).size : 0;
+  let h = `<p class="muted">${boot.grid ? `目前的座位表：${cur} 個座位（存在試算表「席位圖」分頁）。` : '還沒有座位表。'}</p>
+    <p class="muted">格式：一個格子一張椅子，填座位號碼（例如 B-12-9，和識別證一樣）；舞台、走道、出入口直接打字當標示；空位留白。</p>
+    <div class="row"><label class="btn pri" style="cursor:pointer">上傳 Excel 座位表<input type="file" id="gf" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" hidden></label>
+    <button class="btn" id="gt">下載範本（所有席位）</button><span class="muted" id="gfs"></span></div>`;
+  if (gridDraft) {
+    const r = gridDraft.report, names = Object.keys(gridDraft.sheets);
+    h += `<div class="panel" style="background:var(--bg);border:1px solid var(--line)"><b>${esc(gridDraft.file)}</b>
+      ${names.length > 1 ? `<div class="row" style="margin-top:6px"><span class="muted">使用分頁</span><select id="gs">${names.map(n => `<option value="${esc(n)}" ${n === gridDraft.pick ? 'selected' : ''}>${esc(n)}（${gridDraft.counts[n]} 個座位）</option>`).join('')}</select></div>` : ''}
+      <ul>
+        <li>找到 <b>${r.seats}</b> 個座位，${r.rows.length} 列 × ${r.rows[0] ? r.rows[0].length : 0} 欄。</li>
+        <li class="${r.missing.length ? 'warn' : ''}">${r.missing.length ? `有 ${r.missing.length} 位受獎人的席位不在座位表上（席位圖上會找不到）：${listOut(r.missing)}` : `${r.need} 位受獎人的席位都在座位表上 ✓`}</li>
+        ${r.dup.length ? `<li class="warn">重複的號碼（同一號出現兩次以上）：${listOut(r.dup)}</li>` : ''}
+        ${r.extra.length ? `<li class="muted">座位表上有、但拉班表沒有對應受獎人（例如來賓席，不影響）：${listOut(r.extra, 15)}</li>` : ''}
+      </ul>
+      <div class="mapbox" style="max-height:40svh"><table class="grid">${r.rows.slice(0, 80).map(row => '<tr>' + row.map(v => M.CODE_RE.test(v) ? `<td class="s ${SEATP[v] ? '' : 'want'}" title="${esc(v)}">${esc(v.split('-')[2])}</td>` : v ? `<td class="l">${esc(v)}</td>` : '<td></td>').join('') + '</tr>').join('')}</table></div>
+      ${r.rows.length > 80 ? '<p class="muted">預覽只顯示前 80 列。</p>' : ''}
+      <div class="tools"><button class="btn pri" id="gu" ${r.seats ? '' : 'disabled'}>${r.missing.length || r.dup.length ? '仍要使用這份座位表' : '確認使用這份座位表'}</button><button class="btn" id="gc">取消</button></div>
+      <p class="muted">確認後會寫入試算表「席位圖」分頁（舊的會先備份），所有人的手機會自動更新。</p></div>`;
+  }
+  return h;
+}
+function bindGridPanel(post) {
+  const gf = $('#gf'); if (!gf) return;
+  const tip = $('#gfs');
+  gf.onchange = async () => {
+    const f = gf.files[0]; if (!f) return;
+    tip.textContent = '讀取中…'; 
+    try { gridDraft = await readGridFile(f); gridDraft.report = checkGrid(gridDraft.sheets[gridDraft.pick]); render(); }
+    catch (e) { const m = '讀不到這個檔案：' + (e.message || '請確認是 Excel 檔'); const x = $('#gfs'); if (x) x.textContent = m; toast(m); }
+  };
+  const gs = $('#gs'); if (gs) gs.onchange = e => { gridDraft.pick = e.target.value; gridDraft.report = checkGrid(gridDraft.sheets[gridDraft.pick]); render(); };
+  const gc = $('#gc'); if (gc) gc.onclick = () => { gridDraft = null; render(); };
+  const gu = $('#gu'); if (gu) gu.onclick = async () => {
+    gu.disabled = true; gu.textContent = '上傳中…';
+    try {
+      const r = await call({ a: 'uploadGrid', k: cfg.key, rows: gridDraft.report.rows }, true);
+      if (!r.ok) throw new Error(r.err);
+      applyState(r); gridDraft = null; render(); toast('座位表已更新，所有人的手機會自動同步');
+    } catch (e) { gu.disabled = false; gu.textContent = '再試一次'; toast('上傳失敗，請確認網路'); }
+  };
+  $('#gt').onclick = async () => {
+    try {
+      await loadXLSX();
+      // 範本：每個席位群組一列，照號碼排好；工作人員再依會場實際位置剪貼調整
+      const rows = [['', '', '', '舞台'], []].concat(seatGroups().map(g => [g + ' 排'].concat(GSEATS[g])));
+      const ws = XLSX.utils.aoa_to_sheet(rows), wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, '席位圖');
+      const blob = new Blob([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = '席位圖範本.xlsx'; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    } catch (e) { toast('範本產生失敗：' + (e.message || '')); }
+  };
 }
 function staffLink() {
   const base = location.href.split('#')[0].split('?')[0].replace(/admin\.html$/, '');
