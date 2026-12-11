@@ -1,0 +1,237 @@
+<meta charset="utf-8">
+<title>拉班助手</title>
+<meta name="claude:search" content="典禮拉班工作人員用的手機工具。依上台梯次列出受獎人、席位與頒發物品，可勾選已帶出或找不到，並能用姓名、分會或編號查詢某人的席位與全部得獎資料。深色與淺色都適用的大字清單介面，類似點名簿或登機報到名單。">
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
+<style>
+/* VOICE work, used live in a dim ceremony hall by volunteers of every age
+   IDEA the paper 拉班單 turned into a live roll-call clipboard; seat codes look like seat tickets
+   PICTURE the batch roster itself: big names, seat tickets, progress bar filling as people are brought out
+   COLOUR white / near-black ground, ink, saffron for "seat elsewhere", green done, red not found
+   TYPE Noto Sans TC 900 display + Noto Sans TC
+   LAYOUT one column app: sticky search bar, then batch list or roster; same on phone and laptop, max 760px */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121110);--panel:light-dark(#f4f1ea,#1e1c19);--line:light-dark(#dcd6c8,#34302a);--ink:light-dark(#1a1712,#f3efe6);--mute:light-dark(#6b6457,#a59d8e);--saf:light-dark(#b45f00,#ffb547);--safbg:light-dark(#fff1dc,#3a2a12);--ok:light-dark(#11803f,#4fd385);--okbg:light-dark(#e3f6ea,#123222);--bad:light-dark(#c4261d,#ff6b5e);--badbg:light-dark(#fde6e3,#3b1714);--now:light-dark(#1a1712,#f3efe6)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{background:var(--bg)}
+body{color:var(--ink);font:17px/1.5 "Noto Sans TC",system-ui,sans-serif;margin:0;overflow-x:clip}
+.wrap{max-width:760px;margin:0 auto;padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+header{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding-block:10px}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);background:var(--bg);z-index:6}
+.top{display:flex;align-items:center;gap:10px}
+h1{font-size:22px;font-weight:900;margin:0;letter-spacing:-.01em;white-space:nowrap}
+#q{flex:1;font:inherit;font-size:17px;padding:10px 14px;border:2px solid var(--line);border-radius:12px;background:var(--panel);color:var(--ink)}
+#q:focus{outline:none;border-color:var(--saf)}
+.tabs{display:flex;gap:6px;margin-top:8px;overflow-x:auto}
+.tabs button{font:inherit;font-size:15px;padding:6px 14px;border-radius:99px;border:1px solid var(--line);background:none;color:var(--ink);white-space:nowrap;cursor:pointer}
+.tabs button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+main{padding-block:12px 80px}
+.btn{font:inherit;font-size:15px;padding:8px 14px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;min-height:40px}
+.btn.on{background:var(--ink);color:var(--bg)}
+.muted{color:var(--mute);font-size:14px}
+/* batch list */
+.blist{list-style:none;margin:0;padding:0}
+.bi{display:grid;grid-template-columns:72px 1fr auto;gap:4px 12px;align-items:center;padding:12px 4px;border-bottom:1px solid var(--line);cursor:pointer}
+.bi:hover{background:var(--panel)}
+.bid{font-weight:900;font-size:22px;font-variant-numeric:tabular-nums}
+.bt{font-weight:500}
+.bmeta{grid-column:2/4;display:flex;gap:10px;align-items:center}
+.bar{flex:1;height:6px;border-radius:3px;background:var(--line);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--ok)}
+.tag{font-size:13px;font-weight:700;padding:2px 8px;border-radius:6px;white-space:nowrap}
+.tag.now{background:var(--now);color:var(--bg)}
+.tag.next{background:var(--safbg);color:var(--saf)}
+.tag.abs{background:var(--badbg);color:var(--bad)}
+.tag.done{background:var(--okbg);color:var(--ok)}
+/* roster */
+.rh{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px 16px;margin-bottom:10px}
+.rh h2{font-size:clamp(30px,7vw,44px);font-weight:900;line-height:1.05;margin:0;letter-spacing:-.02em}
+.rh .sub{font-size:17px;color:var(--mute)}
+.big{height:12px;border-radius:6px;background:var(--line);overflow:hidden;margin:6px 0 4px}
+.big i{display:block;height:100%;background:var(--ok);transition:width .3s}
+.tools{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.card{display:grid;grid-template-columns:auto 1fr auto;gap:2px 12px;padding:12px;border:1px solid var(--line);border-radius:14px;margin-bottom:8px;background:var(--bg)}
+.card.out{background:var(--okbg);border-color:color-mix(in srgb,var(--ok) 40%,transparent)}
+.card.miss{background:var(--badbg);border-color:var(--bad)}
+.card.absent{opacity:.55}
+.no{font-weight:700;font-size:14px;color:var(--mute);font-variant-numeric:tabular-nums;padding-top:6px;white-space:nowrap}
+.nm{font-size:26px;font-weight:900;line-height:1.2;cursor:pointer}
+.un{font-size:15px;color:var(--mute)}
+.seat{justify-self:end;text-align:center;border:2px dashed var(--line);border-radius:10px;padding:4px 10px;min-width:92px}
+.seat small{display:block;font-size:12px;color:var(--mute)}
+.seat b{font-size:19px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.seat.away{border-color:var(--saf);background:var(--safbg)}
+.seat.away b,.seat.away small{color:var(--saf)}
+.info{grid-column:2/4;display:flex;flex-wrap:wrap;gap:6px;font-size:14px}
+.chip{border:1px solid var(--line);border-radius:6px;padding:1px 7px;white-space:nowrap;cursor:pointer;background:none;color:inherit;font:inherit}
+.chip.cur{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.acts{grid-column:1/4;display:grid;grid-template-columns:2fr 1fr;gap:8px;margin-top:8px}
+.acts button{font:inherit;font-weight:700;font-size:16px;min-height:46px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
+.card.out .acts .a1{background:var(--ok);color:var(--bg);border-color:var(--ok)}
+.card.miss .acts .a2{background:var(--bad);color:var(--bg);border-color:var(--bad)}
+.warn{color:var(--bad);font-weight:700}
+/* person sheet */
+dialog{border:0;border-radius:18px 18px 0 0;padding:0;width:min(760px,100%);max-height:88svh;margin:auto auto 0;background:var(--bg);color:var(--ink);box-shadow:0 -8px 30px rgba(0,0,0,.3)}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+.sheet{padding:18px max(4vw,16px) calc(24px + env(safe-area-inset-bottom,0px))}
+.sheet h3{font-size:34px;font-weight:900;margin:0;line-height:1.1}
+.bigseat{display:flex;align-items:center;gap:14px;margin:14px 0;padding:14px;border-radius:14px;background:var(--safbg);color:var(--saf)}
+.bigseat b{white-space:nowrap;font-size:40px;font-weight:900;font-variant-numeric:tabular-nums;line-height:1}
+.aw{display:grid;grid-template-columns:auto 1fr auto;gap:2px 12px;padding:10px 0;border-top:1px solid var(--line);align-items:center}
+.aw .t{font-weight:700}
+.x{float:right;font-size:28px;line-height:1;background:none;border:0;color:var(--ink);cursor:pointer;padding:4px 8px}
+.res{list-style:none;padding:0;margin:0}
+.res li{display:grid;grid-template-columns:1fr auto;gap:0 12px;padding:12px 4px;border-bottom:1px solid var(--line);cursor:pointer}
+.res li:hover{background:var(--panel)}
+.iss li{padding:10px 0;border-bottom:1px solid var(--line)}
+.empty{padding:40px 0;text-align:center;color:var(--mute)}
+@media(max-width:480px){.nm{font-size:23px}.seat{min-width:80px}.bi{grid-template-columns:60px 1fr auto}}
+</style>
+
+<header><div class="wrap">
+  <div class="top"><h1>拉班助手</h1><input id="q" type="search" placeholder="搜尋姓名、分會、編號、席位" autocomplete="off"></div>
+  <div class="tabs" id="tabs"><button data-v="list" aria-pressed="true">全部梯次</button><button data-v="now" aria-pressed="false">目前梯次</button><button data-v="issues" aria-pressed="false">資料待確認</button></div>
+</div></header>
+<main class="wrap" id="main"><p class="empty">載入拉班資料中…</p></main>
+<dialog id="dlg"><div class="sheet" id="sheet"></div></dialog>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let D,A={},P={},B={},BY={},PAIR={},st={},cur=null,view='list',batchSort='code',hideDone=false;
+const load=k=>{try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+const norm=s=>String(s||'').replace(/臺/g,'台').replace(/[\s　・·\-－]/g,'').toLowerCase();
+const ck=c=>c.split('-').map((x,i)=>i?+x:x);
+
+fetch('data.json').then(r=>r.json()).then(d=>{
+  D=d;
+  d.awards.forEach(a=>{A[a.code]=a;(BY[a.batch]=BY[a.batch]||[]).push(a)});
+  d.people.forEach(p=>P[p.id]=p);
+  d.batches.forEach(b=>B[b.id]=b);
+  d.pairs.forEach(([x,y])=>{PAIR[x]=y;PAIR[y]=x});
+  st=load('lb-status')||{};cur=load('lb-cur')||d.batches[0].id;
+  route();
+}).catch(e=>{$('#main').innerHTML='<p class="empty">資料載入失敗，請重新整理。</p>'});
+
+const done=b=>BY[b].filter(a=>st[a.code]==='out'||a.absent).length;
+function setView(v,b){view=v;if(b)cur=b;save('lb-cur',cur);
+  document.querySelectorAll('#tabs button').forEach(x=>x.setAttribute('aria-pressed',x.dataset.v===(v==='batch'&&cur===b&&false?'':v)));
+  render();scrollTo(0,0)}
+function route(){const h=location.hash.slice(1);if(h&&B[h]){view='batch';cur=h}render()}
+addEventListener('hashchange',route);
+
+function render(){
+  const q=$('#q').value.trim();
+  if(q)return renderSearch(q);
+  if(view==='list')return renderList();
+  if(view==='issues')return renderIssues();
+  return renderBatch(view==='now'?cur:cur);
+}
+
+function renderList(){
+  const i=D.batches.findIndex(b=>b.id===cur);
+  $('#main').innerHTML=`<p class="muted">共 ${D.batches.length} 梯、${D.awards.length} 人次、${D.people.length} 位受獎人。依上台順序排列，點一梯開始拉班。</p><ul class="blist">`+
+  D.batches.map((b,k)=>{const d=done(b.id),pct=Math.round(d/b.count*100);
+    const tag=k===i?'<span class="tag now">目前上台</span>':k===i+1||k===i+2?'<span class="tag next">準備拉班</span>':d===b.count?'<span class="tag done">完成</span>':'';
+    return `<li class="bi" data-b="${esc(b.id)}"><span class="bid">${esc(b.id)}</span><span class="bt">${esc(b.title)}</span>${tag||'<span></span>'}
+    <span class="bmeta"><span class="bar"><i style="width:${pct}%"></i></span><span class="muted">${d}/${b.count}</span>${b.absent?`<span class="tag abs">${b.absent} 不出席</span>`:''}</span></li>`}).join('')+'</ul>';
+  document.querySelectorAll('.bi').forEach(el=>el.onclick=()=>{location.hash=el.dataset.b});
+  const n=document.querySelector('.tag.now');if(n)n.closest('li').scrollIntoView({block:'center'});
+}
+
+function card(a){
+  const s=st[a.code]||'',p=P[a.pid],away=a.seat!==a.code;
+  const others=p.codes.filter(c=>c!==a.code);
+  const pr=PAIR[a.code]?A[PAIR[a.code]]:null;
+  return `<div class="card ${s} ${a.absent?'absent':''}" data-c="${esc(a.code)}">
+  <span class="no">${esc(a.code)}</span>
+  <div><div class="nm" data-p="${esc(a.pid)}">${esc(a.name||'（姓名待補）')}</div><div class="un">${esc(a.unit)}${a.role?'・'+esc(a.role):''}</div></div>
+  <div class="seat ${away?'away':''}"><small>${away?'坐在別區':'席位'}</small><b>${esc(a.seat)}</b></div>
+  <div class="info">
+    ${a.absent?`<span class="warn">⚠ ${esc(a.absentText)}</span>`:''}
+    ${a.items?`<span>🎁 ${esc(a.items)}</span>`:''}
+    ${a.note?`<span class="muted">${esc(a.noteLabel?a.noteLabel+'：':'')}${esc(a.note)}</span>`:''}
+    ${pr?`<span>交接對象：<button class="chip" data-p="${esc(pr.pid)}">${esc(pr.code)} ${esc(pr.name)}</button></span>`:''}
+    ${others.length?`<span class="muted">另領：</span>`+others.map(c=>`<button class="chip" data-p="${esc(a.pid)}">${esc(c)}</button>`).join(''):''}
+  </div>
+  <div class="acts"><button class="a1" data-s="out">${s==='out'?'✓ 已帶到授獎區':'帶到授獎區'}</button><button class="a2" data-s="miss">${s==='miss'?'找不到！':'找不到'}</button></div></div>`;
+}
+
+function renderBatch(id){
+  const b=B[id];if(!b)return renderList();
+  let list=[...BY[id]].sort((x,y)=>batchSort==='seat'?(x.seat.localeCompare(y.seat,'en',{numeric:true})):0);
+  if(hideDone)list=list.filter(a=>st[a.code]!=='out'&&!a.absent);
+  const d=done(id),miss=BY[id].filter(a=>st[a.code]==='miss').length,k=D.batches.indexOf(b);
+  const prev=D.batches[k-1],next=D.batches[k+1];
+  $('#main').innerHTML=`<div class="rh"><h2>${esc(b.id)} 梯</h2><span class="sub">${esc(b.title)}・${b.count} 人${b.absent?`・<span class="warn">${b.absent} 人不出席</span>`:''}</span></div>
+  <div class="big"><i style="width:${Math.round(d/b.count*100)}%"></i></div>
+  <div class="muted">已就位 ${d} / ${b.count}${miss?`・<span class="warn">找不到 ${miss} 人</span>`:''}・第 ${b.order} 梯上台</div>
+  <div class="tools">
+    <button class="btn ${batchSort==='code'?'on':''}" id="s1">依上台順序</button>
+    <button class="btn ${batchSort==='seat'?'on':''}" id="s2">依席位（走動路線）</button>
+    <button class="btn ${hideDone?'on':''}" id="hd">只看還沒找到的</button>
+    ${cur!==id||view!=='now'?`<button class="btn" id="mk">設為目前上台梯次</button>`:''}
+  </div>
+  ${list.map(card).join('')||'<p class="empty">這一梯都到齊了 🙏</p>'}
+  <div class="tools">${prev?`<a class="btn" href="#${esc(prev.id)}">← ${esc(prev.id)}</a>`:''}<a class="btn" href="#" id="back">全部梯次</a>${next?`<a class="btn" href="#${esc(next.id)}">${esc(next.id)} →</a>`:''}</div>`;
+  $('#s1').onclick=()=>{batchSort='code';render()};$('#s2').onclick=()=>{batchSort='seat';render()};
+  $('#hd').onclick=()=>{hideDone=!hideDone;render()};
+  const mk=$('#mk');if(mk)mk.onclick=()=>{cur=id;save('lb-cur',cur);render()};
+  $('#back').onclick=e=>{e.preventDefault();history.pushState('', '', location.pathname);setView('list')};
+  bindCards();
+}
+
+function bindCards(){
+  document.querySelectorAll('.card').forEach(el=>{
+    el.querySelectorAll('[data-s]').forEach(btn=>btn.onclick=()=>{const c=el.dataset.c;st[c]=st[c]===btn.dataset.s?'':btn.dataset.s;if(!st[c])delete st[c];save('lb-status',st);render();if(btn.dataset.s==='miss'&&st[c])openPerson(A[c].pid,c)});
+  });
+  document.querySelectorAll('[data-p]').forEach(el=>el.onclick=e=>{e.stopPropagation();openPerson(el.dataset.p)});
+}
+
+function openPerson(pid,hl){
+  const p=P[pid],aw=p.codes.map(c=>A[c]).sort((x,y)=>B[x.batch].order-B[y.batch].order);
+  const ci=D.batches.findIndex(b=>b.id===cur);
+  $('#sheet').innerHTML=`<button class="x" id="cx" aria-label="關閉">×</button><h3>${esc(p.name)}</h3>
+  <div class="muted">${esc([...new Set(aw.map(a=>a.unit).filter(Boolean))].join('、'))}</div>
+  <div class="bigseat"><div><div>席位</div><b>${esc(p.seat)}</b></div><div>座位上貼的號碼就是這個。<br>共領 ${aw.length} 個獎項</div></div>
+  ${aw.map(a=>{const s=st[a.code],k=D.batches.findIndex(b=>b.id===a.batch);
+    const when=k<ci?'已上台':k===ci?'目前梯次':`第 ${k+1} 梯`;
+    return `<div class="aw"><button class="chip ${a.code===hl?'cur':''}" data-go="${esc(a.batch)}">${esc(a.code)}</button>
+    <div><div class="t">${esc(B[a.batch].title)}</div><div class="muted">${esc(a.items)}${a.note?'・'+esc(a.noteLabel?a.noteLabel+'：':'')+esc(a.note):''}${a.absent?' ・<span class="warn">'+esc(a.absentText)+'</span>':''}</div></div>
+    <span class="tag ${s==='out'?'done':s==='miss'?'abs':k===ci?'now':''}">${s==='out'?'已帶出':s==='miss'?'找不到':when}</span></div>`}).join('')}
+  <p class="muted">資料來源：${esc(aw.map(a=>a.src).join('、'))}</p>`;
+  $('#cx').onclick=()=>$('#dlg').close();
+  document.querySelectorAll('[data-go]').forEach(el=>el.onclick=()=>{$('#dlg').close();$('#q').value='';location.hash=el.dataset.go;route()});
+  $('#dlg').showModal();
+}
+
+function renderSearch(q){
+  const n=norm(q);
+  const hit=D.people.map(p=>{const aw=p.codes.map(c=>A[c]);
+    const hay=[p.name,p.seat,...p.codes,...aw.map(a=>a.unit)].map(norm);
+    const sc=norm(p.name)===n?3:norm(p.name).includes(n)?2:hay.some(h=>h.includes(n))?1:0;return {p,aw,sc}}).filter(x=>x.sc).sort((a,b)=>b.sc-a.sc).slice(0,60);
+  $('#main').innerHTML=`<p class="muted">找到 ${hit.length} 位${hit.length===60?'（只顯示前 60 位，請再輸入多一點）':''}</p><ul class="res">`+
+  hit.map(({p,aw})=>`<li data-pp="${esc(p.id)}"><div><b style="font-size:21px">${esc(p.name)}</b> <span class="muted">${esc([...new Set(aw.map(a=>a.unit).filter(Boolean))].join('、'))}</span><div class="muted">${esc(p.codes.join('、'))}</div></div>
+  <div class="seat away"><small>席位</small><b>${esc(p.seat)}</b></div></li>`).join('')+'</ul>'+(hit.length?'':'<p class="empty">找不到。可以試試只打姓氏、分會名稱的一部分，或編號（例如 B-12-9）。</p>');
+  document.querySelectorAll('[data-pp]').forEach(el=>el.onclick=()=>openPerson(el.dataset.pp));
+}
+
+function renderIssues(){
+  const g={};D.issues.forEach(i=>(g[i.type]=g[i.type]||[]).push(i.detail));
+  $('#main').innerHTML=`<h2 style="font-size:30px;margin:4px 0">資料待確認</h2><p class="muted">系統轉檔時自動核對出來的項目，請典禮組在 Excel 確認後重新匯入。</p>`+
+  Object.entries(g).map(([t,l])=>`<h3>${esc(t)}（${l.length}）</h3><ul class="iss">${l.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`).join('')+
+  `<div class="tools"><button class="btn" id="rst">清除本機所有勾選紀錄（演練完用）</button></div>`;
+  $('#rst').onclick=e=>{if(e.target.dataset.sure){st={};save('lb-status',st);e.target.textContent='已清除';delete e.target.dataset.sure}else{e.target.dataset.sure=1;e.target.textContent='再按一次確認清除'}};
+}
+
+document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{$('#q').value='';
+  document.querySelectorAll('#tabs button').forEach(x=>x.setAttribute('aria-pressed',x===b));
+  if(b.dataset.v==='now'){history.replaceState('', '', '#'+cur);view='now';render();scrollTo(0,0)}
+  else{history.replaceState('', '', location.pathname);view=b.dataset.v;render();scrollTo(0,0)}});
+let t;$('#q').oninput=()=>{clearTimeout(t);t=setTimeout(render,120)};
+}
+</script>
