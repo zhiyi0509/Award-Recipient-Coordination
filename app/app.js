@@ -20,6 +20,7 @@ let cfg = load('lb-cfg') || {};
 if (qs.get('api')) { cfg.api = qs.get('api'); save('lb-cfg', cfg); history.replaceState(null, '', location.pathname + location.hash); }
 let boot = null, D = null, A = {}, P = {}, B = {}, BY = {}, PAIR = {}, SEATP = {}, GSEATS = {};
 let serverOps = load('lb-ops') || [], ver = load('lb-ver') || 0, queue = load('lb-queue') || [];
+let saveSeq = 0, savingAdmin = 0;
 let st = {}, online = true, lastSync = 0, mapImg = load('lb-map'), dirtyAdmin = false;
 let demoSheets = null;
 
@@ -96,7 +97,7 @@ async function sync() {
     if (r.reset) { serverOps = []; changed = true; }
     if (r.ops && r.ops.length) { serverOps = serverOps.concat(r.ops); changed = true; }
     ver = r.ver;
-    if (r.settings) { const oldMap = S().mapFile; applyState(r); changed = true; if (S().mapFile && S().mapFile !== oldMap) fetchMap(); }
+    if (r.settings && !savingAdmin) { const oldMap = S().mapFile; applyState(r); changed = true; if (S().mapFile && S().mapFile !== oldMap) fetchMap(); }
     save('lb-ops', serverOps); save('lb-ver', ver);
     rebuildStatus(); save('lb-queue', queue);
     if (changed) refresh();
@@ -612,7 +613,23 @@ function renderAdmin() {
     <p class="muted">受獎資料直接在 Google 試算表修改（例如補上 C 會務輔導有功獎），改完按「重新讀取試算表」，所有人的手機會在下次開啟時更新。</p>
     <div class="tools"><button class="btn" id="rl">重新讀取試算表</button><button class="btn warnb" id="rs">清除所有勾選（演練後用）</button></div></div>`;
 
-  const post = async (set, msg) => { try { const r = await call({ a: 'admin', k: cfg.key, set }, true); if (!r.ok) throw new Error(r.err); applyState(r); if (set.staff || set.zones || set.points) { draft = null; dirtyAdmin = false; } render(); toast(msg || '已儲存'); } catch (e) { toast('儲存失敗，請確認網路'); } };
+  // 先改畫面、再背景存到試算表（Apps Script 回應常要好幾秒，不讓組長乾等）
+  const post = async (set, msg) => {
+    const keys = ['current', 'ahead', 'mapType', 'split'].filter(k => set[k] != null);
+    const before = Object.assign({}, boot.settings);
+    keys.forEach(k => (boot.settings[k] = set[k]));
+    if (set.points) boot.points = set.points;
+    const my = ++saveSeq; savingAdmin++; render(); toast('儲存中…');
+    try {
+      const r = await call({ a: 'admin', k: cfg.key, set }, true); if (!r.ok) throw new Error(r.err);
+      if (my === saveSeq) applyState(r); else boot.sv = r.sv;   // 連按好幾次時只採用最後一次的結果
+      if (set.staff || set.zones || set.points) { draft = null; dirtyAdmin = false; }
+      savingAdmin--; if (!dirtyAdmin || !(set.staff || set.zones)) render(); toast((msg || '已儲存') + '・大家的手機幾秒內更新');
+    } catch (e) {
+      savingAdmin--; if (my === saveSeq) { keys.forEach(k => (boot.settings[k] = before[k])); render(); }
+      toast('儲存失敗，請確認網路後再按一次');
+    }
+  };
   const setCur = id => post({ current: id }, '目前梯次：' + id);
   $('#pv').onclick = () => ci > 0 && setCur(D.batches[ci - 1].id);
   $('#nx').onclick = () => ci < D.batches.length - 1 && setCur(D.batches[ci + 1].id);
