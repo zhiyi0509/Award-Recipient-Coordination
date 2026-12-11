@@ -125,7 +125,7 @@ async function fetchMap() {
 /* ---------- 路由與外框 ---------- */
 const route = () => { const h = decodeURIComponent(location.hash.slice(1)); const [v, arg] = h.split('/'); return { v: v || (MODE === 'admin' ? 'admin' : 'mine'), arg }; };
 addEventListener('hashchange', () => { $('#q').value = ''; render(); scrollTo(0, 0); });
-function refresh() { if (dirtyAdmin && route().v === 'admin') return renderStage(); const y = scrollY; render(); scrollTo(0, y); }
+function refresh() { const v = route().v; if ((dirtyAdmin && v === 'admin') || v === 'scan' || v === 'qr') return renderStage(); const y = scrollY; render(); scrollTo(0, y); }
 
 function renderStage() {
   const w = windowBatches(), cur = D.batches[curIdx()];
@@ -135,8 +135,8 @@ function renderStage() {
     `<span class="muted">${cfg.me ? '我：' + esc(cfg.me) : ''}</span>`;
   const v = route().v;
   const tabs = isAdmin()
-    ? [['admin', '後台'], ['all', '全部梯次'], ['map', '席位圖'], ['miss', '找不到'], ['issues', '資料核對']]
-    : [['mine', '我的任務'], ['all', '全部梯次'], ['map', '席位圖'], ['miss', '找不到']];
+    ? [['admin', '後台'], ['scan', '掃描'], ['all', '全部梯次'], ['map', '席位圖'], ['miss', '找不到'], ['qr', '識別證 QR'], ['issues', '資料核對']]
+    : [['mine', '我的任務'], ['scan', '掃描'], ['all', '全部梯次'], ['map', '席位圖'], ['miss', '找不到']];
   $('#tabs').innerHTML = tabs.map(([k, t]) => `<a href="#${k}" class="${v === k ? 'on' : ''}">${t}</a>`).join('');
   setNet();
 }
@@ -150,6 +150,9 @@ function render() {
   if (v === 'b') return renderBatch(arg);
   if (v === 'all') return renderAll();
   if (v === 'map') return renderMap(arg);
+  if (v !== 'scan') stopCam();
+  if (v === 'scan') return renderScan();
+  if (v === 'qr' && isAdmin()) return renderQR();
   if (v === 'miss') return renderMiss();
   if (v === 'issues' && isAdmin()) return renderIssues();
   if (v === 'admin' && isAdmin()) return renderAdmin();
@@ -266,7 +269,159 @@ function openPerson(pid, hl) {
   <p class="muted">資料來源：${esc(aw.map(a => a.src).join('、'))}</p>`;
   $('#cx').onclick = () => $('#dlg').close();
   $$('#sheet a').forEach(a => a.addEventListener('click', () => $('#dlg').close()));
-  $('#dlg').showModal();
+  if (!$('#dlg').open) $('#dlg').showModal();
+}
+
+/* ---------- 掃描識別證 QR ----------
+ * QR 內容＝席位號碼（和識別證上的號碼相同，例如 B-12-9）。也接受任何含有編號的文字或網址。
+ * 相機：支援 BarcodeDetector 的手機（Android Chrome）直接用；其他（iPhone）用 jsQR 解碼。
+ * 不能開相機時（沒給權限、舊手機）可用「拍照掃描」或手動輸入號碼。 */
+const JSQR = 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js';
+let cam = null, scanLoop = 0, scanBusy = false, autoMark = load('lb-automark') || false;
+const loadScript = src => new Promise((ok, no) => { if ([...document.scripts].some(s => s.src === src)) return ok(); const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('元件載入失敗，請確認網路')); document.head.appendChild(s); });
+function codeFromText(text) {
+  const m = String(text || '').toUpperCase().replace(/[－–—‐−ー]/g, '-').replace(/\s+/g, '').match(/[A-Z]-\d+-\d+/);
+  return m ? m[0] : '';
+}
+function pidOfCode(c) { return SEATP[c] ? SEATP[c].id : A[c] ? A[c].pid : ''; }
+function stopCam() {
+  cancelAnimationFrame(scanLoop); scanLoop = 0;
+  if (cam) { cam.getTracks().forEach(t => t.stop()); cam = null; }
+}
+async function decodeFrom(source, w, h) {
+  if ('BarcodeDetector' in window) {
+    try { const r = await new BarcodeDetector({ formats: ['qr_code'] }).detect(source); if (r.length) return r[0].rawValue; return ''; } catch (e) { /* 改用 jsQR */ }
+  }
+  await loadScript(JSQR);
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(source, 0, 0, w, h);
+  const r = jsQR(x.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: 'attemptBoth' });
+  return r ? r.data : '';
+}
+function renderScan() {
+  $('#main').innerHTML = `<h2>掃描識別證</h2>
+  <p class="muted">把識別證上的 QR 對準框框。掃到後會顯示這個人要排哪一梯、第幾位，按一下就標記「已到授獎區」。</p>
+  <div id="camBox" style="position:relative;border-radius:14px;overflow:hidden;background:#000;aspect-ratio:1/1;max-height:60svh;margin:0 auto" hidden>
+    <video id="cam" playsinline muted style="width:100%;height:100%;object-fit:cover"></video>
+    <div style="position:absolute;inset:18%;border:4px solid var(--saf);border-radius:18px;box-shadow:0 0 0 999px rgba(0,0,0,.35)"></div>
+    <div id="camTip" style="position:absolute;left:0;right:0;bottom:10px;text-align:center;color:#fff;font-size:15px">對準 QR…</div></div>
+  <div class="tools"><button class="btn pri" id="camOn" style="flex:1;justify-content:center;min-height:52px;font-size:18px">📷 開始掃描</button>
+    <label class="btn" style="cursor:pointer;flex:1;justify-content:center;min-height:52px">拍照掃描<input type="file" id="snap" accept="image/*" capture="environment" hidden></label></div>
+  <label style="display:flex;gap:10px;align-items:flex-start;margin:6px 0;cursor:pointer"><input type="checkbox" id="auto" ${autoMark ? 'checked' : ''} style="width:22px;height:22px;flex:none;margin-top:3px"><span><b>連續報到</b>：掃到就直接標記「已到授獎區」<br><span class="muted">授獎區報到用；只對拉班範圍內的梯次有效</span></span></label>
+  <form id="manual" class="row" style="margin-top:12px"><input id="mc" placeholder="或輸入識別證號碼，例如 B-12-9" autocomplete="off" style="flex:1;text-transform:uppercase"><button class="btn">查詢</button></form>
+  <p class="muted" id="scanMsg"></p>
+  <h3>剛剛掃過</h3><div id="recent">${recentHtml()}</div>`;
+  $('#camOn').onclick = startCam;
+  $('#auto').onchange = e => { autoMark = e.target.checked; save('lb-automark', autoMark); };
+  $('#snap').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return; $('#scanMsg').textContent = '辨識中…';
+    try {
+      const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = URL.createObjectURL(f); });
+      const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+      const text = await decodeFrom(img, Math.round(img.width * k), Math.round(img.height * k));
+      e.target.value = '';
+      if (!text) { $('#scanMsg').textContent = '照片裡找不到 QR，請靠近一點、對準再拍一次。'; return; }
+      $('#scanMsg').textContent = ''; onScanned(text);
+    } catch (x) { $('#scanMsg').textContent = '辨識失敗：' + (x.message || '請再試一次'); }
+  };
+  $('#manual').onsubmit = e => { e.preventDefault(); onScanned($('#mc').value); };
+  $$('#recent [data-p]').forEach(el => el.onclick = () => openPerson(el.dataset.p));
+}
+async function startCam() {
+  const msg = $('#scanMsg'); msg.textContent = '';
+  if (!navigator.mediaDevices?.getUserMedia) { msg.textContent = '這個瀏覽器不能直接開相機，請用「拍照掃描」。'; return; }
+  try {
+    cam = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 1280 } }, audio: false });
+  } catch (e) { msg.textContent = '無法開啟相機（' + (e.name === 'NotAllowedError' ? '沒有相機權限，請到瀏覽器設定允許' : e.name || e.message) + '）。可以改用「拍照掃描」。'; return; }
+  const v = $('#cam'); if (!v) return stopCam();
+  $('#camBox').hidden = false; $('#camOn').hidden = true;
+  v.srcObject = cam; await v.play().catch(() => {});
+  if (!('BarcodeDetector' in window)) await loadScript(JSQR).catch(e => (msg.textContent = e.message));
+  let last = 0;
+  const tick = async t => {
+    if (!cam) return;
+    scanLoop = requestAnimationFrame(tick);
+    if (scanBusy || $('#dlg').open || t - last < 200 || !v.videoWidth) return;
+    last = t; scanBusy = true;
+    try {
+      const s = Math.min(1, 720 / Math.max(v.videoWidth, v.videoHeight));
+      const text = await decodeFrom(v, Math.round(v.videoWidth * s), Math.round(v.videoHeight * s));
+      if (text) onScanned(text);
+    } catch (e) {} finally { scanBusy = false; }
+  };
+  scanLoop = requestAnimationFrame(tick);
+}
+let recent = [], lastScan = { c: '', t: 0 };
+function recentHtml() {
+  return recent.length ? recent.map(r => `<div class="srow row" data-p="${esc(r.pid)}" style="cursor:pointer;justify-content:space-between"><span><b>${esc(P[r.pid].name)}</b> <span class="muted">${esc(r.code)}</span></span><span class="tag ${r.marked ? 'done' : ''}">${r.marked ? '已報到 ' + hhmm(r.t) : hhmm(r.t)}</span></div>`).join('') : '<p class="muted">還沒有。</p>';
+}
+function targetAward(p) {
+  // 這個人「接下來」要領的獎：台上這一梯以後、還沒完成的第一個
+  const ci = curIdx();
+  return p.codes.map(c => A[c]).filter(a => !a.absent && D.batches.indexOf(B[a.batch]) >= ci && st[a.code]?.s !== 'out')
+    .sort((x, y) => B[x.batch].order - B[y.batch].order)[0] || null;
+}
+function onScanned(text) {
+  const code = codeFromText(text), pid = code && pidOfCode(code);
+  const msg = $('#scanMsg');
+  if (!pid) { if (msg) msg.innerHTML = `<span class="warn">查無此號碼：${esc(code || String(text).slice(0, 40))}</span>`; if (navigator.vibrate) try { navigator.vibrate([60, 60, 60]); } catch (e) {} return; }
+  const now = Date.now();
+  if (lastScan.c === code && now - lastScan.t < 4000) return;   // 同一張識別證 4 秒內不重複處理
+  lastScan = { c: code, t: now };
+  if (navigator.vibrate) try { navigator.vibrate(40); } catch (e) {}
+  const p = P[pid], tg = targetAward(p);
+  const rec = { pid, code, t: new Date().toISOString(), marked: false };
+  recent.unshift(rec); recent = recent.slice(0, 15);
+  if (autoMark && tg && windowBatches().includes(B[tg.batch])) { mark(tg.code, 'out'); rec.marked = true; }
+  openScanResult(pid, tg, rec);
+}
+function openScanResult(pid, tg, rec) {
+  const p = P[pid], w = windowBatches(), cur = D.batches[curIdx()];
+  let box;
+  if (!tg) box = `<div class="where onstage"><div><div>這位的獎項</div><b>都已完成</b></div><div>沒有接下來要領的獎。</div></div>`;
+  else {
+    const b = B[tg.batch], line = BY[tg.batch].filter(a => !a.absent), pos = line.indexOf(tg) + 1;
+    const inWin = w.includes(b), done = st[tg.code]?.s === 'out';
+    box = inWin
+      ? `<div class="where onstage"><div><div>請排入 ${esc(b.id)} 梯${b === cur ? '（台上）' : ''}</div><b>第 ${pos} 位</b></div><div>共 ${line.length} 人<br>${esc(tg.code)}・${esc(b.title)}<br>🎁 ${esc(tg.items)}</div></div>`
+      : `<div class="where"><div><div>還沒輪到：${esc(b.id)} 梯</div><b>${tg.fromSeat ? '回座位' : '授獎區等'}</b></div><div>${tg.fromSeat ? `座位 <b>${esc(p.seat)}</b><br>` : '已領過獎，留在授獎區<br>'}目前台上 ${esc(cur.id)}，還有 ${D.batches.indexOf(b) - curIdx()} 梯</div></div>`;
+    if (done) box += '<p class="muted">已標記到授獎區。</p>';
+  }
+  $('#sheet').innerHTML = `<button class="x" id="cx" aria-label="關閉">×</button>
+    <div class="muted">${esc(rec.code)}</div><h3>${esc(p.name)}</h3><div class="muted">${esc([...new Set(p.codes.map(c => A[c].unit).filter(Boolean))].join('、'))}</div>
+    ${box}
+    <div class="tools">
+      ${tg && w.includes(B[tg.batch]) ? `<button class="btn pri" id="sm" style="flex:2;justify-content:center;min-height:56px;font-size:19px">${st[tg.code]?.s === 'out' ? '✓ 已到授獎區' : '標記已到授獎區'}</button>` : ''}
+      <button class="btn" id="sn" style="flex:1;justify-content:center;min-height:56px">繼續掃描</button></div>
+    <div class="tools"><button class="btn" id="sall">看全部資料（${p.codes.length} 個獎）</button></div>`;
+  const close = () => { $('#dlg').close(); const r = $('#recent'); if (r) { r.innerHTML = recentHtml(); $$('#recent [data-p]').forEach(el => el.onclick = () => openPerson(el.dataset.p)); } };
+  $('#cx').onclick = close; $('#sn').onclick = close;
+  $('#sall').onclick = () => openPerson(pid);
+  const sm = $('#sm'); if (sm) sm.onclick = () => { if (st[tg.code]?.s !== 'out') mark(tg.code, 'out'); rec.marked = true; close(); };
+  if (!$('#dlg').open) if (!$('#dlg').open) $('#dlg').showModal();
+}
+
+/* ---------- 識別證 QR（後台） ---------- */
+const QRLIB = 'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js';
+let qrFilter = '';
+async function renderQR() {
+  const gs = seatGroups();
+  $('#main').innerHTML = `<h2>識別證 QR</h2>
+    <p class="muted">每位受獎人一個 QR，內容就是席位號碼（和識別證上的號碼一樣）。可以：<br>① 直接列印下面的貼紙，貼在識別證上；或 ② 下載清單交給識別證印刷廠，請他們把「席位」欄做成 QR 印在識別證上。</p>
+    <div class="tools"><select id="qf"><option value="">全部 ${D.people.length} 人</option>${gs.map(g => `<option value="${esc(g)}" ${g === qrFilter ? 'selected' : ''}>席位 ${esc(g)}（${GSEATS[g].length} 人）</option>`).join('')}</select>
+    <button class="btn pri" id="qp">列印</button><button class="btn" id="qcsv">下載清單（CSV）</button></div>
+    <div id="qrs" class="qrs"><p class="empty">產生中…</p></div>`;
+  $('#qf').onchange = e => { qrFilter = e.target.value; renderQR(); };
+  $('#qp').onclick = () => { try { window.print(); } catch (e) {} };
+  $('#qcsv').onclick = () => {
+    const rows = [['席位(QR內容)', '姓名', '單位', '獎項編號']].concat(D.people.map(p => [p.seat, p.name, [...new Set(p.codes.map(c => A[c].unit).filter(Boolean))].join('、'), p.codes.join(' ')]));
+    const csv = '﻿' + rows.map(r => r.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(',')).join('\r\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = '識別證QR清單.csv'; document.body.appendChild(a); a.click(); a.remove();
+  };
+  try { await loadScript(QRLIB); } catch (e) { $('#qrs').innerHTML = `<p class="warn">${esc(e.message)}</p>`; return; }
+  const list = D.people.filter(p => !qrFilter || M.batchOf(p.seat) === qrFilter).sort((x, y) => M.cmpCode(x.seat, y.seat));
+  $('#qrs').innerHTML = list.map(p => { const q = qrcode(0, 'M'); q.addData(p.seat); q.make();
+    return `<div class="qrc">${q.createSvgTag({ cellSize: 4, margin: 2, scalable: true })}<b>${esc(p.seat)}</b><span>${esc(p.name)}</span></div>`; }).join('');
 }
 
 /* ---------- 搜尋 ---------- */
@@ -576,7 +731,7 @@ function pickName() {
     <form id="nf" class="row" style="margin-top:14px"><input id="nn" placeholder="不在名單上？輸入姓名" style="flex:1"><button class="btn pri">確定</button></form>`;
   $$('[data-n]').forEach(b => b.onclick = () => setMe(b.dataset.n));
   $('#nf').onsubmit = e => { e.preventDefault(); const v = $('#nn').value.trim(); if (v) setMe(v); };
-  $('#dlg').showModal();
+  if (!$('#dlg').open) $('#dlg').showModal();
 }
 function setMe(n) { cfg.me = n; save('lb-cfg', cfg); $('#dlg').close(); location.hash = 'mine'; render(); }
 function logout(msg) { cfg = { api: cfg.api }; save('lb-cfg', cfg); ['lb-boot', 'lb-ops', 'lb-ver', 'lb-map'].forEach(k => localStorage.removeItem(LK(k))); boot = D = null; showLogin(msg); }
