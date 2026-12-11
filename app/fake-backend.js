@@ -1,0 +1,48 @@
+/* 假後端：與 apps-script/Code.gs 相同的 API，資料放記憶體。
+ * 用途：本機測試（tools/mock-server.js）與「示範模式」（不連線試用介面）。 */
+(function (root) {
+  function createBackend(sheets, opts) {
+    opts = opts || {};
+    const S = Object.assign({ '活動碼': '111111', '管理碼': '22222222', '目前梯次': 'B-3', '提前梯數': '3', '席位圖類型': '無', '席位圖檔案ID': '' }, opts.settings || {});
+    let db = Object.assign({ staff: [], zones: [], points: [], log: [], sv: 1, map: null }, opts.saved || {});
+    if (opts.saved && opts.saved.S) Object.assign(S, opts.saved.S);
+    const persist = () => opts.onChange && opts.onChange(Object.assign({}, db, { S }));
+    const grid = sheets['席位圖'] || null;
+    const state = () => ({ sv: db.sv, settings: { current: S['目前梯次'], ahead: +S['提前梯數'], mapType: S['席位圖類型'], mapFile: S['席位圖檔案ID'] }, staff: db.staff, zones: db.zones, points: db.points });
+    const awardSheets = () => Object.fromEntries(Object.entries(sheets).filter(([n]) => n === '總表' || /^[A-Z]-/.test(n)));
+    const op = r => ({ t: r[0], code: r[1], s: r[2], by: r[3], id: r[4] });
+    return function handle(p) {
+      const role = p.k === S['管理碼'] ? 'admin' : p.k === S['活動碼'] ? 'staff' : '';
+      if (!role) return { ok: false, err: 'bad_code' };
+      if (['admin', 'uploadMap', 'reset'].includes(p.a) && role !== 'admin') return { ok: false, err: 'admin_only' };
+      const log = db.log;
+      switch (p.a) {
+        case 'boot': return Object.assign({ ok: true, role, sheets: awardSheets(), grid, ver: log.length, ops: log.map(op) }, state());
+        case 'poll': {
+          const v = +p.v || 0;
+          if (v > log.length) return Object.assign({ ok: true, reset: true, ver: log.length, ops: log.map(op) }, state());
+          const r = { ok: true, ver: log.length, ops: log.slice(v).map(op) };
+          return +p.sv !== db.sv ? Object.assign(r, state()) : r;
+        }
+        case 'mark': {
+          const ids = new Set(log.map(r => r[4]));
+          (p.ops || []).forEach(o => { if (o && o.id && !ids.has(o.id) && /^[A-Z]-\d+-\d+$/.test(o.code)) { ids.add(o.id); log.push([o.t, o.code, o.s, o.by, o.id]); } });
+          persist(); return { ok: true, ver: log.length };
+        }
+        case 'admin': {
+          const x = p.set || {};
+          if (x.current != null) S['目前梯次'] = x.current;
+          if (x.ahead != null) S['提前梯數'] = String(x.ahead);
+          if (x.mapType != null) S['席位圖類型'] = x.mapType;
+          ['staff', 'zones', 'points'].forEach(k => { if (x[k]) db[k] = x[k]; });
+          db.sv++; persist(); return Object.assign({ ok: true }, state());
+        }
+        case 'uploadMap': db.map = { mime: p.mime, b64: p.b64 }; S['席位圖檔案ID'] = 'f' + Date.now(); S['席位圖類型'] = '圖片'; db.sv++; persist(); return { ok: true, file: S['席位圖檔案ID'] };
+        case 'map': return db.map ? Object.assign({ ok: true, file: S['席位圖檔案ID'] }, db.map) : { ok: false, err: 'no_map' };
+        case 'reset': db.log = []; db.sv++; persist(); return { ok: true, ver: 0 };
+      }
+      return { ok: false, err: 'bad_action' };
+    };
+  }
+  if (typeof module !== 'undefined') module.exports = { createBackend }; else root.LBFake = { createBackend };
+})(this);

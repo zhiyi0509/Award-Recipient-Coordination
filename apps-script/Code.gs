@@ -1,0 +1,209 @@
+/**
+ * 拉班助手 — Google 試算表後端（Apps Script Web App）
+ *
+ * 安裝：試算表 → 擴充功能 → Apps Script → 貼上本檔 → 執行 setup() 一次 →
+ *       部署 → 新增部署作業 → 網頁應用程式（執行身分：我；存取權：所有人）
+ * 詳見 docs/SETUP.md
+ *
+ * 試算表分頁：
+ *   總表、A-…、B-…（原本的拉班表，照舊維護）
+ *   _設定        活動碼、管理碼、目前梯次、提前梯數、席位圖類型、席位圖檔案ID
+ *   _工作人員    姓名 | 方式(梯次/區域) | 範圍(逗號分隔)
+ *   _區域        區域名稱 | 席位群組(逗號分隔，例如 B-1,B-2)
+ *   _席位座標    群組 | x1 | y1 | x2 | y2   （圖片席位圖：每排第一個、最後一個座位，0~1）
+ *   _狀態        時間 | 編號 | 狀態 | 人員 | opId   （每按一次按鈕記一列，永不刪除，可追溯）
+ *   席位圖       （選用）Excel 式座位表：格子填席位號碼，其他文字當標示（舞台、走道…）
+ */
+
+const SH = { set: '_設定', staff: '_工作人員', zone: '_區域', pts: '_席位座標', log: '_狀態', grid: '席位圖' };
+const DEFAULTS = [['活動碼', ''], ['管理碼', ''], ['目前梯次', ''], ['提前梯數', '3'], ['席位圖類型', '無'], ['席位圖檔案ID', '']];
+
+/** 第一次安裝時執行：建立後台分頁、產生活動碼與管理碼 */
+function setup() {
+  const ss = SpreadsheetApp.getActive();
+  const mk = (name, head) => { let sh = ss.getSheetByName(name); if (!sh) { sh = ss.insertSheet(name); sh.appendRow(head); sh.setFrozenRows(1); } return sh; };
+  const set = mk(SH.set, ['項目', '值']);
+  const have = set.getDataRange().getValues().map(r => r[0]);
+  DEFAULTS.forEach(([k, v]) => { if (!have.includes(k)) set.appendRow([k, v]); });
+  const rnd = n => String(Math.floor(Math.random() * Math.pow(10, n))).padStart(n, '0');
+  const s = readSettings_();
+  if (!s['活動碼']) writeSetting_('活動碼', rnd(6));
+  if (!s['管理碼']) writeSetting_('管理碼', rnd(8));
+  mk(SH.staff, ['姓名', '方式', '範圍']);
+  mk(SH.zone, ['區域名稱', '席位群組']);
+  mk(SH.pts, ['群組', 'x1', 'y1', 'x2', 'y2']);
+  mk(SH.log, ['時間', '編號', '狀態', '人員', 'opId']);
+  bump_('sv'); CacheService.getScriptCache().removeAll(['ver', 'ops']);
+  const f = readSettings_();
+  Logger.log('活動碼（給工作人員）：' + f['活動碼'] + '　管理碼（後台）：' + f['管理碼']);
+}
+
+/* ---------------- HTTP ---------------- */
+function doGet(e) { return handle_(e.parameter || {}); }
+function doPost(e) {
+  let body = {};
+  try { body = JSON.parse(e.postData.contents); } catch (err) { return out_({ ok: false, err: 'bad_json' }); }
+  return handle_(body);
+}
+
+function handle_(p) {
+  try {
+    const s = readSettings_();
+    const role = p.k && String(p.k) === String(s['管理碼']) ? 'admin' : p.k && String(p.k) === String(s['活動碼']) ? 'staff' : '';
+    if (!role) return out_({ ok: false, err: 'bad_code' });
+    const need = r => { if (r === 'admin' && role !== 'admin') throw new Error('admin_only'); };
+    switch (p.a) {
+      case 'boot': return out_(Object.assign({ ok: true, role, sheets: readAwardSheets_(), grid: readGrid_() }, state_(s), statusAll_()));
+      case 'poll': return out_(poll_(Number(p.v || 0), Number(p.sv || 0), s));
+      case 'mark': return out_(mark_(p.ops || []));
+      case 'map': return out_(mapImage_(s));
+      case 'admin': need('admin'); return out_(adminSave_(p.set || {}));
+      case 'uploadMap': need('admin'); return out_(uploadMap_(p.mime, p.b64));
+      case 'reset': need('admin'); return out_(reset_());
+      default: return out_({ ok: false, err: 'bad_action' });
+    }
+  } catch (err) { return out_({ ok: false, err: String(err.message || err) }); }
+}
+function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+
+/* ---------------- 讀取 ---------------- */
+function readAwardSheets_() {
+  const o = {};
+  SpreadsheetApp.getActive().getSheets().forEach(sh => {
+    const n = sh.getName();
+    if (n === '總表' || /^[A-Z]-/.test(n)) o[n] = sh.getDataRange().getDisplayValues();
+  });
+  return o;
+}
+function readGrid_() {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SH.grid);
+  return sh ? sh.getDataRange().getDisplayValues() : null;
+}
+function readSettings_() {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SH.set);
+  const o = {}; if (sh) sh.getDataRange().getDisplayValues().slice(1).forEach(r => (o[r[0]] = r[1]));
+  return o;
+}
+function writeSetting_(k, v) {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SH.set);
+  const rows = sh.getDataRange().getValues();
+  for (let i = 1; i < rows.length; i++) if (rows[i][0] === k) { sh.getRange(i + 1, 2).setValue(v); return; }
+  sh.appendRow([k, v]);
+}
+function rows_(name) {
+  const sh = SpreadsheetApp.getActive().getSheetByName(name);
+  return sh ? sh.getDataRange().getDisplayValues().slice(1).filter(r => r[0]) : [];
+}
+const list_ = v => String(v || '').split(/[,，、\s]+/).filter(Boolean);
+function state_(s) {
+  return {
+    sv: Number(PropertiesService.getScriptProperties().getProperty('sv') || 0),
+    settings: { current: s['目前梯次'] || '', ahead: Number(s['提前梯數'] || 3), mapType: s['席位圖類型'] || '無', mapFile: s['席位圖檔案ID'] || '' },
+    staff: rows_(SH.staff).map(r => ({ name: r[0], mode: r[1] === '區域' ? 'zone' : 'batch', scope: list_(r[2]) })),
+    zones: rows_(SH.zone).map(r => ({ name: r[0], groups: list_(r[1]) })),
+    points: rows_(SH.pts).map(r => ({ g: r[0], x1: +r[1], y1: +r[2], x2: +r[3], y2: +r[4] })),
+  };
+}
+function bump_(key) {
+  const p = PropertiesService.getScriptProperties();
+  const v = Number(p.getProperty(key) || 0) + 1; p.setProperty(key, String(v)); return v;
+}
+
+/* ---------------- 狀態（勾選紀錄） ---------------- */
+function logRows_() {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SH.log);
+  const n = sh.getLastRow() - 1;
+  return n > 0 ? sh.getRange(2, 1, n, 5).getDisplayValues() : [];
+}
+const op_ = r => ({ t: r[0], code: r[1], s: r[2], by: r[3], id: r[4] });
+function statusAll_() {
+  const rows = logRows_();
+  return { ver: rows.length, ops: rows.map(op_) };
+}
+function poll_(v, sv, s) {
+  const c = CacheService.getScriptCache();
+  const cv = c.get('ver');
+  let ver, ops;
+  if (cv === null) { const all = logRows_(); ver = all.length; c.put('ver', String(ver), 21600); ops = all.slice(Math.min(v, ver)).map(op_); }
+  else ver = Number(cv);
+  if (v > ver) {   // 後台清除過狀態（演練後重設）→ 要求手機整批重來
+    return Object.assign({ ok: true, reset: true }, statusAll_(), state_(s));
+  }
+  if (ops) { /* 已讀 */ }
+  else if (ver === v) ops = [];
+  else {
+    const cached = JSON.parse(c.get('ops') || 'null');   // {from, ops}
+    if (cached && cached.from <= v) ops = cached.ops.slice(v - cached.from);
+    else ops = logRows_().slice(v).map(op_);
+  }
+  const res = { ok: true, ver, ops };
+  const curSv = Number(PropertiesService.getScriptProperties().getProperty('sv') || 0);
+  if (curSv !== sv) Object.assign(res, state_(s));
+  return res;
+}
+function mark_(ops) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const c = CacheService.getScriptCache();
+    const sh = SpreadsheetApp.getActive().getSheetByName(SH.log);
+    // 防重送：離線補傳可能送兩次，以 opId 去重
+    const seen = new Set(JSON.parse(c.get('ids') || '[]'));
+    if (seen.size === 0) logRows_().slice(-2000).forEach(r => seen.add(r[4]));
+    const fresh = ops.filter(o => o && o.id && !seen.has(o.id) && /^[A-Z]-\d+-\d+$/.test(o.code) && ['out', 'miss', ''].includes(o.s));
+    if (fresh.length) {
+      const rows = fresh.map(o => [o.t || new Date().toISOString(), o.code, o.s, String(o.by || '').slice(0, 30), o.id]);
+      sh.getRange(sh.getLastRow() + 1, 1, rows.length, 5).setNumberFormat('@').setValues(rows);
+      fresh.forEach(o => seen.add(o.id));
+    }
+    const ver = sh.getLastRow() - 1;
+    // 最近 400 筆放快取，讓 poll 不必每次讀試算表
+    const tail = logRows_().slice(-400);
+    c.putAll({ ver: String(ver), ops: JSON.stringify({ from: ver - tail.length, ops: tail.map(op_) }), ids: JSON.stringify([...seen].slice(-2000)) }, 21600);
+    return { ok: true, ver };
+  } finally { lock.releaseLock(); }
+}
+
+/* ---------------- 後台 ---------------- */
+function adminSave_(set) {
+  const ss = SpreadsheetApp.getActive();
+  if (set.current != null) writeSetting_('目前梯次', set.current);
+  if (set.ahead != null) writeSetting_('提前梯數', Math.max(0, Math.min(20, Number(set.ahead) || 0)));
+  if (set.mapType != null) writeSetting_('席位圖類型', set.mapType);
+  const replace = (name, head, rows) => {
+    const sh = ss.getSheetByName(name); sh.clearContents(); sh.appendRow(head);
+    if (rows.length) sh.getRange(2, 1, rows.length, head.length).setNumberFormat('@').setValues(rows);
+  };
+  if (set.staff) replace(SH.staff, ['姓名', '方式', '範圍'], set.staff.map(x => [x.name, x.mode === 'zone' ? '區域' : '梯次', (x.scope || []).join(',')]));
+  if (set.zones) replace(SH.zone, ['區域名稱', '席位群組'], set.zones.map(z => [z.name, (z.groups || []).join(',')]));
+  if (set.points) replace(SH.pts, ['群組', 'x1', 'y1', 'x2', 'y2'], set.points.map(p => [p.g, p.x1, p.y1, p.x2, p.y2].map(String)));
+  bump_('sv');
+  return Object.assign({ ok: true }, state_(readSettings_()));
+}
+function uploadMap_(mime, b64) {
+  if (!/^image\//.test(mime || '')) throw new Error('only_image');
+  const old = readSettings_()['席位圖檔案ID'];
+  const blob = Utilities.newBlob(Utilities.base64Decode(b64), mime, '拉班席位圖');
+  const f = DriveApp.createFile(blob);   // 只存在管理者自己的雲端硬碟，不公開分享
+  if (old) try { DriveApp.getFileById(old).setTrashed(true); } catch (e) {}
+  writeSetting_('席位圖檔案ID', f.getId());
+  writeSetting_('席位圖類型', '圖片');
+  bump_('sv');
+  return { ok: true, file: f.getId() };
+}
+function mapImage_(s) {
+  const id = s['席位圖檔案ID'];
+  if (!id) return { ok: false, err: 'no_map' };
+  const b = DriveApp.getFileById(id).getBlob();
+  return { ok: true, file: id, mime: b.getContentType(), b64: Utilities.base64Encode(b.getBytes()) };
+}
+function reset_() {
+  const ss = SpreadsheetApp.getActive();
+  const sh = ss.getSheetByName(SH.log);
+  // 演練紀錄另存一份再清空，不直接刪掉
+  sh.copyTo(ss).setName('_狀態備份_' + Utilities.formatDate(new Date(), 'Asia/Taipei', 'MMdd_HHmm'));
+  if (sh.getLastRow() > 1) sh.deleteRows(2, sh.getLastRow() - 1);
+  CacheService.getScriptCache().removeAll(['ver', 'ops', 'ids']);
+  bump_('sv');
+  return { ok: true, ver: 0 };
+}

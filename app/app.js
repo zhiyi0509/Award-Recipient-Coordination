@@ -1,0 +1,507 @@
+/* 拉班助手 — 前端
+ * 同步：每 3 秒向 Google 試算表後端拉一次更新；按鈕先存在手機（離線佇列），連線後補傳。
+ * 離線：資料、席位圖、佇列都存在手機；service worker 讓沒網路也能開啟。 */
+{
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const load = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } };
+const norm = s => String(s || '').replace(/臺/g, '台').replace(/[\s　・·\-－]/g, '').toLowerCase();
+const hhmm = t => { const d = new Date(t); return isNaN(d) ? '' : String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const M = window.LBModel;
+
+/* ---------- 設定與狀態 ---------- */
+const qs = new URLSearchParams(location.search);
+let cfg = load('lb-cfg') || {};
+if (qs.get('api')) { cfg.api = qs.get('api'); save('lb-cfg', cfg); history.replaceState(null, '', location.pathname + location.hash); }
+let boot = null, D = null, A = {}, P = {}, B = {}, BY = {}, PAIR = {}, SEATP = {}, GSEATS = {};
+let serverOps = load('lb-ops') || [], ver = load('lb-ver') || 0, queue = load('lb-queue') || [];
+let st = {}, online = true, lastSync = 0, mapImg = load('lb-map'), dirtyAdmin = false;
+let demoSheets = null;
+
+/* ---------- 後端呼叫 ---------- */
+async function call(p, post) {
+  if (cfg.api === 'demo') {
+    const h = LBFake.createBackend(demoSheets, { saved: load('lb-demo'), onChange: d => { if (!save('lb-demo', d)) { d.map = null; save('lb-demo', d); } } });
+    return JSON.parse(JSON.stringify(h(p)));
+  }
+  let r;
+  if (post) r = await fetch(cfg.api, { method: 'POST', body: JSON.stringify(p) });   // text/plain：免 CORS 預檢
+  else r = await fetch(cfg.api + (cfg.api.includes('?') ? '&' : '?') + new URLSearchParams(p), { cache: 'no-store' });
+  if (!r.ok) throw new Error('http ' + r.status);
+  return r.json();
+}
+async function ensureDemo() {
+  if (demoSheets) return true;
+  try { const r = await fetch('demo-sheets.json'); if (!r.ok) return false; demoSheets = await r.json(); return true; } catch (e) { return false; }
+}
+
+/* ---------- 資料整理 ---------- */
+function applyBoot(b) {
+  boot = b;
+  D = M.build(b.sheets);
+  A = {}; P = {}; B = {}; BY = {}; PAIR = {}; SEATP = {}; GSEATS = {};
+  D.awards.forEach(a => { A[a.code] = a; (BY[a.batch] = BY[a.batch] || []).push(a); });
+  D.people.forEach(p => { P[p.id] = p; SEATP[p.seat] = p; const g = M.batchOf(p.seat); (GSEATS[g] = GSEATS[g] || []).push(p.seat); });
+  Object.values(GSEATS).forEach(l => l.sort((x, y) => M.seatNo(x) - M.seatNo(y)));
+  D.batches.forEach(x => (B[x.id] = x));
+  D.pairs.forEach(([x, y]) => { PAIR[x] = y; PAIR[y] = x; });
+}
+function applyState(r) { ['sv', 'settings', 'staff', 'zones', 'points'].forEach(k => { if (r[k] !== undefined) boot[k] = r[k]; }); saveBoot(); }
+function saveBoot() { if (!save('lb-boot', boot)) { /* 太大存不下時至少保留設定 */ } }
+function rebuildStatus() {
+  st = {};
+  const put = o => { if (o.s) st[o.code] = { s: o.s, by: o.by, t: o.t }; else delete st[o.code]; };
+  serverOps.forEach(put);
+  const sent = new Set(serverOps.map(o => o.id));
+  queue = queue.filter(o => !sent.has(o.id));
+  queue.forEach(put);
+}
+const S = () => boot.settings || {};
+const curIdx = () => { const i = D.batches.findIndex(b => b.id === S().current); return i < 0 ? 0 : i; };
+const windowBatches = () => D.batches.slice(curIdx(), curIdx() + 1 + Number(S().ahead ?? 3));
+const me = () => (boot.staff || []).find(s => s.name === cfg.me);
+const groupsOfZones = names => new Set((boot.zones || []).filter(z => names.includes(z.name)).flatMap(z => z.groups));
+const isDone = a => st[a.code]?.s === 'out' || a.absent;
+const doneCount = id => BY[id].filter(isDone).length;
+const seatGroups = () => Object.keys(GSEATS).sort((a, b) => M.cmpCode(a + '-0', b + '-0'));
+
+/* ---------- 同步 ---------- */
+function setNet() {
+  const n = $('#net'); if (!n) return;
+  const q = queue.length;
+  n.className = 'net' + (online ? '' : ' off');
+  n.textContent = cfg.api === 'demo' ? '示範模式' : online ? (q ? `上傳中 ${q}` : '已同步') : (q ? `離線・${q} 筆待傳` : '離線');
+}
+async function flush() {
+  if (!queue.length) return;
+  const ops = queue.slice(0, 50);
+  const r = await call({ a: 'mark', k: cfg.key, ops }, true);
+  if (!r.ok) throw new Error(r.err);
+}
+let timer;
+async function sync() {
+  clearTimeout(timer);
+  try {
+    await flush();
+    const r = await call({ a: 'poll', k: cfg.key, v: ver, sv: boot.sv || 0 });
+    if (!r.ok) { if (r.err === 'bad_code') return logout('活動碼已更換，請重新輸入'); throw new Error(r.err); }
+    online = true; lastSync = Date.now();
+    let changed = false;
+    if (r.reset) { serverOps = []; changed = true; }
+    if (r.ops && r.ops.length) { serverOps = serverOps.concat(r.ops); changed = true; }
+    ver = r.ver;
+    if (r.settings) { const oldMap = S().mapFile; applyState(r); changed = true; if (S().mapFile && S().mapFile !== oldMap) fetchMap(); }
+    save('lb-ops', serverOps); save('lb-ver', ver);
+    rebuildStatus(); save('lb-queue', queue);
+    if (changed) refresh();
+  } catch (e) { online = false; }
+  setNet();
+  timer = setTimeout(sync, !online ? 5000 : document.hidden ? 15000 : 3000);
+}
+addEventListener('online', () => sync());
+addEventListener('offline', () => { online = false; setNet(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+
+function mark(code, s) {
+  const cur = st[code]?.s || '';
+  const next = cur === s ? '' : s;
+  queue.push({ id: uid(), code, s: next, by: cfg.me || '未具名', t: new Date().toISOString() });
+  save('lb-queue', queue); rebuildStatus(); refresh(); setNet();
+  if (navigator.vibrate) try { navigator.vibrate(15); } catch (e) {}
+  clearTimeout(timer); timer = setTimeout(sync, 150);
+}
+async function fetchMap() {
+  try {
+    const r = await call({ a: 'map', k: cfg.key });
+    if (r.ok) { mapImg = { file: r.file, src: `data:${r.mime};base64,${r.b64}` }; save('lb-map', mapImg); refresh(); }
+  } catch (e) {}
+}
+
+/* ---------- 路由與外框 ---------- */
+const route = () => { const h = decodeURIComponent(location.hash.slice(1)); const [v, arg] = h.split('/'); return { v: v || 'mine', arg }; };
+addEventListener('hashchange', () => { $('#q').value = ''; render(); scrollTo(0, 0); });
+function refresh() { if (dirtyAdmin && route().v === 'admin') return renderStage(); const y = scrollY; render(); scrollTo(0, y); }
+
+function renderStage() {
+  const w = windowBatches(), cur = D.batches[curIdx()];
+  const next = w.slice(1);
+  $('#stage').innerHTML = `<span>台上 <b>${esc(cur ? cur.id : '—')}</b></span>` +
+    `<span>拉班範圍 <b>${next.length ? esc(next[0].id) + (next.length > 1 ? '～' + esc(next[next.length - 1].id) : '') : '—'}</b></span>` +
+    `<span class="muted">${cfg.me ? '我：' + esc(cfg.me) : ''}</span>`;
+  const v = route().v;
+  const tabs = [['mine', '我的任務'], ['all', '全部梯次'], ['map', '席位圖'], ['issues', '待確認']];
+  if (cfg.role === 'admin') tabs.push(['admin', '後台']);
+  $('#tabs').innerHTML = tabs.map(([k, t]) => `<a href="#${k}" class="${v === k ? 'on' : ''}">${t}</a>`).join('');
+  setNet();
+}
+function render() {
+  if (!D) return;
+  $('#hdr').hidden = false;
+  renderStage();
+  const q = $('#q').value.trim();
+  if (q) return renderSearch(q);
+  const { v, arg } = route();
+  if (v === 'b') return renderBatch(arg);
+  if (v === 'all') return renderAll();
+  if (v === 'map') return renderMap(arg);
+  if (v === 'issues') return renderIssues();
+  if (v === 'admin' && cfg.role === 'admin') return renderAdmin();
+  return renderMine();
+}
+
+/* ---------- 共用元件 ---------- */
+function batchRow(b) {
+  const i = D.batches.indexOf(b), ci = curIdx(), ah = Number(S().ahead ?? 3);
+  const d = doneCount(b.id), miss = BY[b.id].filter(a => st[a.code]?.s === 'miss').length;
+  const tag = i === ci ? '<span class="tag now">台上</span>' : i > ci && i <= ci + ah ? '<span class="tag next">要拉班</span>' : d === b.count ? '<span class="tag done">完成</span>' : i < ci ? '<span class="tag">已過</span>' : '<span></span>';
+  return `<a class="bi" href="#b/${esc(b.id)}"><span class="bid">${esc(b.id)}</span><span>${esc(b.title)}</span>${tag}
+  <span class="bmeta"><span class="bar"><i style="width:${Math.round(d / b.count * 100)}%"></i></span><span class="muted">${d}/${b.count}</span>${miss ? `<span class="tag abs">找不到 ${miss}</span>` : ''}${b.absent ? `<span class="tag">${b.absent} 不出席</span>` : ''}</span></a>`;
+}
+function card(a) {
+  const s = st[a.code], p = P[a.pid];
+  const others = p.codes.filter(c => c !== a.code);
+  const pr = PAIR[a.code] ? A[PAIR[a.code]] : null;
+  const seatBox = a.fromSeat
+    ? `<div class="seat" data-seat="${esc(a.seat)}"><small>到席位請出</small><b>${esc(a.seat)}</b></div>`
+    : `<div class="seat onstage" data-p="${esc(a.pid)}"><small>領完 ${esc(a.prevCode || '前一個獎')}</small><b>在授獎區</b><small>不用回座位找</small></div>`;
+  return `<div class="card ${s ? s.s : ''} ${a.absent ? 'absent' : ''}" data-c="${esc(a.code)}">
+  <span class="no">${esc(a.code)}</span>
+  <div><div class="nm" data-p="${esc(a.pid)}">${esc(a.name || '（姓名待補）')}</div><div class="un">${esc(a.unit)}${a.role ? '・' + esc(a.role) : ''}</div></div>
+  ${seatBox}
+  <div class="info">
+    ${a.absent ? `<span class="warn">⚠ ${esc(a.absentText)}</span>` : ''}
+    ${a.items ? `<span>🎁 ${esc(a.items)}</span>` : ''}
+    ${a.note ? `<span class="muted">${esc(a.noteLabel ? a.noteLabel + '：' : '')}${esc(a.note)}</span>` : ''}
+    ${pr ? `<span>交接：<button class="chip" data-p="${esc(pr.pid)}">${esc(pr.code)} ${esc(pr.name)}</button></span>` : ''}
+    ${others.length ? '<span class="muted">另領</span>' + others.map(c => `<button class="chip" data-p="${esc(a.pid)}">${esc(c)}</button>`).join('') : ''}
+  </div>
+  ${a.absent ? '' : `<div class="acts"><button class="a1" data-s="out">${s?.s === 'out' ? '✓ 已到授獎區' : a.fromSeat ? '已帶到授獎區' : '已在隊伍中'}</button><button class="a2" data-s="miss">${s?.s === 'miss' ? '找不到！' : '找不到'}</button></div>`}
+  ${s ? `<div class="who">${esc(s.by)} ${hhmm(s.t)}${queue.some(q => q.code === a.code) ? '・待上傳' : ''}</div>` : ''}
+  </div>`;
+}
+function bind() {
+  $$('.card').forEach(el => el.querySelectorAll('[data-s]').forEach(btn => btn.onclick = () => {
+    const c = el.dataset.c, wasMiss = st[c]?.s === 'miss';
+    mark(c, btn.dataset.s);
+    if (btn.dataset.s === 'miss' && !wasMiss) openPerson(A[c].pid, c);
+  }));
+  $$('[data-p]').forEach(el => el.onclick = e => { e.stopPropagation(); openPerson(el.dataset.p); });
+  $$('[data-seat]').forEach(el => el.onclick = e => { e.stopPropagation(); location.hash = 'map/' + el.dataset.seat; });
+}
+
+/* ---------- 我的任務 ---------- */
+function renderMine() {
+  const m = me(), w = windowBatches();
+  let html = '';
+  if (!m || !m.scope.length) {
+    html = `<h2>接下來要拉的梯次</h2><p class="muted">${cfg.me ? '後台還沒幫你分配任務，' : ''}先顯示「台上＋提前 ${S().ahead ?? 3} 梯」。</p><div class="blist">${w.map(batchRow).join('')}</div>`;
+  } else if (m.mode === 'batch') {
+    const mine = m.scope.map(id => B[id]).filter(Boolean);
+    const act = mine.filter(b => w.includes(b));
+    html = `<h2>我負責的梯次</h2><p class="muted">共 ${mine.length} 梯。${act.length ? '<b>現在要拉：' + act.map(b => esc(b.id)).join('、') + '</b>' : '目前都還沒輪到。'}</p>` +
+      (act.length ? act.map(b => `<div class="gh"><b>${esc(b.id)} ${esc(b.title)}</b><span class="muted">${doneCount(b.id)}/${b.count}</span></div>` + BY[b.id].map(card).join('')).join('') : '') +
+      `<h3>全部負責梯次</h3><div class="blist">${mine.map(batchRow).join('')}</div>`;
+  } else {
+    const groups = groupsOfZones(m.scope);
+    const list = w.flatMap(b => BY[b.id].filter(a => a.fromSeat && groups.has(M.batchOf(a.seat))));
+    const left = list.filter(a => !isDone(a)).length;
+    html = `<h2>我的區域：${esc(m.scope.join('、'))}</h2><p class="muted">只列出「要從你區域席位請出來」的人（已在授獎區的不用找）。還要找 <b>${left}</b> 人。</p>` +
+      `<div class="tools"><a class="btn" href="#map">看席位圖</a></div>` +
+      (w.map(b => { const l = list.filter(a => a.batch === b.id).sort((x, y) => M.cmpCode(x.seat, y.seat)); return l.length ? `<div class="gh"><b>${esc(b.id)} ${esc(b.title)}</b><span class="muted">${l.filter(isDone).length}/${l.length}</span></div>` + l.map(card).join('') : ''; }).join('') || '<p class="empty">目前範圍內，你的區域沒有要請出的人 🙏</p>');
+  }
+  $('#main').innerHTML = html; bind();
+}
+
+/* ---------- 全部梯次 / 單一梯次 ---------- */
+function renderAll() {
+  $('#main').innerHTML = `<p class="muted">共 ${D.batches.length} 梯、${D.awards.length} 人次、${D.people.length} 位受獎人，依上台順序。</p><div class="blist">${D.batches.map(batchRow).join('')}</div>`;
+  const n = document.querySelector('.tag.now'); if (n) n.closest('.bi').scrollIntoView({ block: 'center' });
+}
+let sortSeat = false, hideDone = false;
+function renderBatch(id) {
+  const b = B[id]; if (!b) return renderAll();
+  let list = [...BY[id]];
+  if (sortSeat) list.sort((x, y) => (y.fromSeat - x.fromSeat) || M.cmpCode(x.seat, y.seat));
+  if (hideDone) list = list.filter(a => !isDone(a));
+  const d = doneCount(id), k = D.batches.indexOf(b), prev = D.batches[k - 1], next = D.batches[k + 1];
+  const fromSeat = BY[id].filter(a => a.fromSeat && !a.absent).length;
+  $('#main').innerHTML = `<h2>${esc(b.id)} 梯 <span class="muted" style="font-size:17px;font-weight:500">${esc(b.title)}・第 ${b.order} 梯上台</span></h2>
+  <div class="big"><i style="width:${Math.round(d / b.count * 100)}%"></i></div>
+  <div class="muted">已就位 ${d}/${b.count}・要到席位請 ${fromSeat} 人・已在授獎區 ${b.count - fromSeat - b.absent} 人${b.absent ? `・${b.absent} 人不出席` : ''}</div>
+  <div class="tools"><button class="btn ${sortSeat ? '' : 'on'}" id="s1">依上台順序</button><button class="btn ${sortSeat ? 'on' : ''}" id="s2">依席位（走動路線）</button><button class="btn ${hideDone ? 'on' : ''}" id="hd">只看還沒到的</button></div>
+  ${list.map(card).join('') || '<p class="empty">這一梯都到齊了 🙏</p>'}
+  <div class="tools">${prev ? `<a class="btn" href="#b/${esc(prev.id)}">← ${esc(prev.id)}</a>` : ''}<a class="btn" href="#all">全部梯次</a>${next ? `<a class="btn" href="#b/${esc(next.id)}">${esc(next.id)} →</a>` : ''}</div>`;
+  $('#s1').onclick = () => { sortSeat = false; render(); }; $('#s2').onclick = () => { sortSeat = true; render(); }; $('#hd').onclick = () => { hideDone = !hideDone; render(); };
+  bind();
+}
+
+/* ---------- 受獎人卡 ---------- */
+function whereNow(p) {
+  const aw = p.codes.map(c => A[c]);
+  const first = aw.find(a => a.fromSeat);
+  const out = aw.filter(a => st[a.code]?.s === 'out');
+  if (first && st[first.code]?.s === 'out') return { stage: true, text: '授獎區', sub: `${st[first.code].by} ${hhmm(st[first.code].t)} 帶出` };
+  if (out.length) return { stage: true, text: '授獎區', sub: '已有獎項報到' };
+  return { stage: false, text: p.seat, sub: '應在席位' };
+}
+function openPerson(pid, hl) {
+  const p = P[pid], aw = p.codes.map(c => A[c]), ci = curIdx(), w = whereNow(p);
+  $('#sheet').innerHTML = `<button class="x" id="cx" aria-label="關閉">×</button><h3>${esc(p.name)}</h3>
+  <div class="muted">${esc([...new Set(aw.map(a => a.unit).filter(Boolean))].join('、'))}</div>
+  <div class="where ${w.stage ? 'onstage' : ''}"><div><div>${esc(w.sub)}</div><b>${esc(w.text)}</b></div><div>席位 ${esc(p.seat)}<br>共 ${aw.length} 個獎，領完第一個就留在授獎區</div></div>
+  <div class="tools"><a class="btn" href="#map/${esc(p.seat)}" id="tomap">在席位圖上看 ${esc(p.seat)}</a></div>
+  ${aw.map(a => { const s = st[a.code], k = D.batches.indexOf(B[a.batch]);
+    const when = k < ci ? '已過' : k === ci ? '台上' : `第 ${k + 1} 梯`;
+    return `<div class="aw"><a class="chip ${a.code === hl ? 'on' : ''}" href="#b/${esc(a.batch)}">${esc(a.code)}</a>
+    <div><b>${esc(B[a.batch].title)}</b><div class="muted">${esc(a.items)}${a.note ? '・' + esc(a.noteLabel ? a.noteLabel + '：' : '') + esc(a.note) : ''}${a.absent ? ' ・<span class="warn">' + esc(a.absentText) + '</span>' : ''}</div></div>
+    <span class="tag ${s?.s === 'out' ? 'done' : s?.s === 'miss' ? 'abs' : k === ci ? 'now' : ''}">${s?.s === 'out' ? '已到' : s?.s === 'miss' ? '找不到' : when}</span></div>`; }).join('')}
+  <p class="muted">資料來源：${esc(aw.map(a => a.src).join('、'))}</p>`;
+  $('#cx').onclick = () => $('#dlg').close();
+  $$('#sheet a').forEach(a => a.addEventListener('click', () => $('#dlg').close()));
+  $('#dlg').showModal();
+}
+
+/* ---------- 搜尋 ---------- */
+function renderSearch(q) {
+  const n = norm(q);
+  const hit = D.people.map(p => {
+    const aw = p.codes.map(c => A[c]);
+    const hay = [p.name, p.seat, ...p.codes, ...aw.map(a => a.unit)].map(norm);
+    const sc = norm(p.name) === n ? 3 : norm(p.name).includes(n) ? 2 : hay.some(h => h.includes(n)) ? 1 : 0;
+    return { p, aw, sc };
+  }).filter(x => x.sc).sort((a, b) => b.sc - a.sc).slice(0, 60);
+  $('#main').innerHTML = `<p class="muted">找到 ${hit.length} 位${hit.length === 60 ? '（只顯示前 60 位）' : ''}</p><ul class="res">` +
+    hit.map(({ p, aw }) => { const w = whereNow(p); return `<li data-pp="${esc(p.id)}"><div><b style="font-size:21px">${esc(p.name)}</b> <span class="muted">${esc([...new Set(aw.map(a => a.unit).filter(Boolean))].join('、'))}</span><div class="muted">${esc(p.codes.join('、'))}</div></div>
+    <div class="seat ${w.stage ? 'onstage' : ''}"><small>${esc(w.sub)}</small><b>${esc(w.text)}</b></div></li>`; }).join('') + '</ul>' +
+    (hit.length ? '' : '<p class="empty">找不到。試試只打姓名的一部分、分會名稱，或編號（例如 B-12-9）。</p>');
+  $$('[data-pp]').forEach(el => el.onclick = () => openPerson(el.dataset.pp));
+}
+
+/* ---------- 席位圖 ---------- */
+function seatPos(seat) {
+  const g = M.batchOf(seat), pt = (boot.points || []).find(x => x.g === g);
+  if (!pt) return null;
+  const l = GSEATS[g] || [seat], i = Math.max(0, l.indexOf(seat)), t = l.length > 1 ? i / (l.length - 1) : 0.5;
+  return { x: pt.x1 + (pt.x2 - pt.x1) * t, y: pt.y1 + (pt.y2 - pt.y1) * t };
+}
+function mapTargets() {
+  // 席位圖上標示：拉班範圍內、要從席位請出的人（我的區域優先）
+  const m = me(), groups = m && m.mode === 'zone' ? groupsOfZones(m.scope) : null;
+  return windowBatches().slice(1).concat(windowBatches().slice(0, 1)).flatMap(b => BY[b.id]).filter(a => a.fromSeat && !a.absent && (!groups || groups.has(M.batchOf(a.seat))));
+}
+let zoom = 1;
+function renderMap(hl) {
+  const type = S().mapType, tg = mapTargets();
+  const cls = a => st[a.code]?.s || '';
+  const legend = `<div class="legend"><span><i style="background:var(--saf)"></i>要請出</span><span><i style="background:var(--ok)"></i>已帶出</span><span><i style="background:var(--bad)"></i>找不到／查詢中</span></div>`;
+  const hlP = hl && SEATP[hl];
+  let head = `<h2>席位圖</h2><p class="muted">${hlP ? `正在找：<b>${esc(hlP.name)}</b> 席位 <b>${esc(hl)}</b>` : `標出拉班範圍內要請出的 ${tg.length} 人${me() && me().mode === 'zone' ? '（只顯示我的區域）' : ''}`}</p>${legend}`;
+  if (type === '圖片' && mapImg) {
+    const dots = tg.map(a => { const pos = seatPos(a.seat); return pos ? `<span class="dot ${cls(a)}" style="left:${pos.x * 100}%;top:${pos.y * 100}%" data-p="${esc(a.pid)}" title="${esc(a.seat)}"></span>` : ''; }).join('');
+    const hp = hl && seatPos(hl);
+    $('#main').innerHTML = head + `<div class="tools"><button class="btn" id="zo">－</button><button class="btn" id="zi">＋ 放大</button></div>
+      <div class="mapbox" id="mb"><div class="mapin" style="width:${zoom * 100}%"><img src="${esc(mapImg.src)}" alt="席位圖">${dots}${hp ? `<span class="dot hl" id="hl" style="left:${hp.x * 100}%;top:${hp.y * 100}%"></span>` : ''}</div></div>
+      ${hl && !hp ? '<p class="warn">這一排還沒在後台標位置。</p>' : ''}`;
+    $('#zi').onclick = () => { zoom = Math.min(5, zoom * 1.5); render(); }; $('#zo').onclick = () => { zoom = Math.max(1, zoom / 1.5); render(); };
+    const h = $('#hl'); if (h) setTimeout(() => h.scrollIntoView({ block: 'center', inline: 'center' }), 50);
+  } else if (type === 'Excel' && boot.grid) {
+    const want = {}; tg.forEach(a => (want[a.seat] = cls(a) || 'want'));
+    const rows = boot.grid.map(r => '<tr>' + r.map(v => { v = String(v || '').trim();
+      if (M.CODE_RE.test(v)) { const p = SEATP[v]; return `<td class="s ${v === hl ? 'hl' : want[v] || ''}" ${p ? `data-p="${esc(p.id)}"` : ''} title="${esc(v)}">${esc(v === hl ? v : v.split('-')[2])}</td>`; }
+      return v ? `<td class="l">${esc(v)}</td>` : '<td></td>'; }).join('') + '</tr>').join('');
+    $('#main').innerHTML = head + `<div class="mapbox"><table class="grid">${rows}</table></div><p class="muted">格子裡是座位號碼末碼；點座位看是誰。</p>`;
+    const h = document.querySelector('td.hl'); if (h) setTimeout(() => h.scrollIntoView({ block: 'center', inline: 'center' }), 50);
+  } else {
+    $('#main').innerHTML = `<h2>席位圖</h2><p class="empty">後台還沒設定席位圖。${hlP ? `<br><br>要找的人：<b>${esc(hlP.name)}</b>，席位 <b style="font-size:28px">${esc(hl)}</b>` : ''}</p>`;
+  }
+  bind();
+}
+
+/* ---------- 資料待確認 ---------- */
+function renderIssues() {
+  const g = {}; D.issues.forEach(i => (g[i.type] = g[i.type] || []).push(i.detail));
+  const miss = D.awards.filter(a => st[a.code]?.s === 'miss');
+  $('#main').innerHTML = `<h2>待確認</h2>` +
+    (miss.length ? `<h3 class="warn">現場找不到（${miss.length}）</h3>` + miss.map(card).join('') : '') +
+    `<p class="muted">以下是讀取試算表時自動核對出來的項目，請典禮組在試算表修正。</p>` +
+    Object.entries(g).map(([t, l]) => `<h3>${esc(t)}（${l.length}）</h3><ul>${l.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`).join('') +
+    `<div class="tools"><button class="btn" id="who">切換身分（目前：${esc(cfg.me || '未具名')}）</button><button class="btn" id="out">登出</button></div>`;
+  $('#who').onclick = () => pickName(); $('#out').onclick = () => logout();
+  bind();
+}
+
+/* ---------- 後台 ---------- */
+let draft = null, markG = null, markStep = 0, markP1 = null;
+function renderAdmin() {
+  if (!draft) draft = { staff: JSON.parse(JSON.stringify(boot.staff || [])), zones: JSON.parse(JSON.stringify(boot.zones || [])), points: JSON.parse(JSON.stringify(boot.points || [])) };
+  const ci = curIdx(), cur = D.batches[ci], w = windowBatches();
+  const miss = D.awards.filter(a => st[a.code]?.s === 'miss');
+  const groups = seatGroups();
+  const opt = (v, sel, t) => `<option value="${esc(v)}" ${v === sel ? 'selected' : ''}>${esc(t || v)}</option>`;
+  const staffRow = (s, i) => {
+    const pool = s.mode === 'zone' ? draft.zones.map(z => z.name) : D.batches.map(b => b.id);
+    return `<div class="srow" data-i="${i}"><div class="row"><input class="sn" value="${esc(s.name)}" placeholder="姓名" style="flex:1;min-width:120px">
+      <select class="sm">${opt('batch', s.mode, '負責梯次')}${opt('zone', s.mode, '負責區域')}</select><button class="btn warnb sd">刪除</button></div>
+      <div class="chips">${pool.map(x => `<button class="chip ${s.scope.includes(x) ? 'on' : ''}" data-x="${esc(x)}">${esc(x)}</button>`).join('') || '<span class="muted">請先在下方建立區域</span>'}</div></div>`;
+  };
+  const zoneRow = (z, i) => `<div class="srow" data-z="${i}"><div class="row"><input class="zn" value="${esc(z.name)}" placeholder="區域名稱，例如 第1區" style="flex:1"><button class="btn warnb zd">刪除</button></div>
+    <div class="chips">${groups.map(g => { const used = draft.zones.some((o, j) => j !== i && o.groups.includes(g)); return `<button class="chip ${z.groups.includes(g) ? 'on' : ''}" data-g="${esc(g)}" ${used ? 'style="opacity:.4"' : ''}>${esc(g)}</button>`; }).join('')}</div></div>`;
+  const unzoned = groups.filter(g => !draft.zones.some(z => z.groups.includes(g)));
+  const marked = new Set(draft.points.map(p => p.g));
+  $('#main').innerHTML = `<h2>後台</h2>
+  <div class="panel"><h3 style="margin-top:0">典禮進行</h3>
+    <div class="row"><button class="btn" id="pv">◀ 上一梯</button><select id="cb">${D.batches.map(b => opt(b.id, cur.id, b.id + ' ' + b.title)).join('')}</select><button class="btn pri" id="nx">下一梯 ▶</button></div>
+    <div class="row" style="margin-top:10px"><label>台上這梯之後，提前 <input id="ah" type="number" min="0" max="20" value="${Number(S().ahead ?? 3)}" style="width:72px"> 梯開始拉班</label></div>
+    <p class="muted">目前拉班範圍：${w.slice(1).map(b => esc(b.id)).join('、') || '—'}。按「下一梯」後所有人的手機會自動更新。</p></div>
+  <div class="panel"><h3 style="margin-top:0">全場進度</h3><div class="blist">${w.map(batchRow).join('')}</div>
+    ${miss.length ? `<p class="warn">找不到 ${miss.length} 人：${miss.map(a => esc(a.code + ' ' + a.name + '（' + a.seat + '）')).join('、')}</p>` : ''}</div>
+  <div class="panel"><h3 style="margin-top:0">工作人員分工（${draft.staff.length} 人）</h3>
+    <p class="muted">每人選「負責梯次」或「負責區域」，再點選範圍。工作人員登入時選自己的名字，「我的任務」就只顯示他的部分。</p>
+    ${draft.staff.map(staffRow).join('')}
+    <div class="tools"><button class="btn" id="sa">＋ 新增工作人員</button><button class="btn" id="auto">自動平均分配梯次</button></div></div>
+  <div class="panel"><h3 style="margin-top:0">席位區域（${draft.zones.length} 區）</h3>
+    <p class="muted">席位群組＝座位號碼的前兩碼（B-12-9 屬於 B-12）。同一群組的椅子通常排在一起。${unzoned.length ? `<br>還沒分區的群組：${unzoned.map(esc).join('、')}` : ''}</p>
+    ${draft.zones.map(zoneRow).join('')}
+    <div class="tools"><button class="btn" id="za">＋ 新增區域</button></div></div>
+  <div class="tools" style="position:sticky;bottom:calc(10px + env(safe-area-inset-bottom,0px))"><button class="btn pri" id="sv" ${dirtyAdmin ? '' : 'disabled'}>${dirtyAdmin ? '儲存分工與區域' : '分工與區域已儲存'}</button></div>
+  <div class="panel"><h3 style="margin-top:0">席位圖</h3>
+    <div class="row">${['無', 'Excel', '圖片'].map(t => `<button class="btn ${S().mapType === t ? 'on' : ''}" data-mt="${t}">${t === 'Excel' ? 'Excel 座位表' : t === '圖片' ? '圖片／PDF' : '不使用'}</button>`).join('')}</div>
+    ${S().mapType === 'Excel' ? `<p class="muted">${boot.grid ? `已讀到試算表「席位圖」分頁，共 ${boot.grid.flat().filter(v => M.CODE_RE.test(String(v).trim())).length} 個座位。` : '試算表裡還沒有「席位圖」分頁：新增一個分頁取名「席位圖」，格子裡填座位號碼（例如 B-12-9），舞台、走道等直接打字。'}</p>` : ''}
+    ${S().mapType === '圖片' ? `<p class="muted">上傳會場平面圖（JPG、PNG 或 PDF 第一頁）。上傳後，逐排點「第一個座位」和「最後一個座位」，系統會自動推算中間每個座位的位置。已標 ${marked.size}/${groups.length} 排。</p>
+      <div class="row"><input type="file" id="mf" accept="image/*,application/pdf"><span class="muted" id="mfs"></span></div>
+      ${mapImg ? `<div class="row" style="margin-top:10px"><select id="mg">${groups.map(g => opt(g, markG, g + (marked.has(g) ? ' ✓' : ''))).join('')}</select><button class="btn pri" id="mstart">標這一排</button>${marked.size ? '<button class="btn" id="mclr">清除這排</button>' : ''}</div>
+      <p class="${markStep ? 'warn' : 'muted'}" id="mtip">${markStep === 1 ? `請在圖上點 ${esc(markG)} 的「第一個座位」（${esc((GSEATS[markG] || [])[0] || '')}）` : markStep === 2 ? `再點 ${esc(markG)} 的「最後一個座位」（${esc((GSEATS[markG] || []).slice(-1)[0] || '')}）` : '選一排後按「標這一排」。'}</p>
+      <div class="mapbox"><div class="mapin" id="mk"><img src="${esc(mapImg.src)}" alt="席位圖">${draft.points.map(p => { const dx = p.x2 - p.x1, dy = p.y2 - p.y1; return `<span class="dot" style="left:${p.x1 * 100}%;top:${p.y1 * 100}%"></span><span class="dot out" style="left:${p.x2 * 100}%;top:${p.y2 * 100}%"></span>`; }).join('')}${markP1 ? `<span class="dot hl" style="left:${markP1.x * 100}%;top:${markP1.y * 100}%"></span>` : ''}</div></div>` : ''}` : ''}
+  </div>
+  <div class="panel"><h3 style="margin-top:0">資料</h3>
+    <p class="muted">受獎資料直接在 Google 試算表修改（例如補上 C 會務輔導有功獎），改完按「重新讀取試算表」，所有人的手機會在下次開啟時更新。</p>
+    <div class="tools"><button class="btn" id="rl">重新讀取試算表</button><button class="btn warnb" id="rs">清除所有勾選（演練後用）</button></div></div>`;
+
+  const post = async (set, msg) => { try { const r = await call({ a: 'admin', k: cfg.key, set }, true); if (!r.ok) throw new Error(r.err); applyState(r); if (set.staff || set.zones || set.points) { draft = null; dirtyAdmin = false; } render(); toast(msg || '已儲存'); } catch (e) { toast('儲存失敗，請確認網路'); } };
+  const setCur = id => post({ current: id }, '目前梯次：' + id);
+  $('#pv').onclick = () => ci > 0 && setCur(D.batches[ci - 1].id);
+  $('#nx').onclick = () => ci < D.batches.length - 1 && setCur(D.batches[ci + 1].id);
+  $('#cb').onchange = e => setCur(e.target.value);
+  $('#ah').onchange = e => post({ ahead: Number(e.target.value) }, '提前梯數已更新');
+  const dirty = () => { dirtyAdmin = true; const b = $('#sv'); b.disabled = false; b.textContent = '儲存分工與區域'; };
+  $$('.srow[data-i]').forEach(el => { const s = draft.staff[+el.dataset.i];
+    el.querySelector('.sn').oninput = e => { s.name = e.target.value.trim(); dirty(); };
+    el.querySelector('.sm').onchange = e => { s.mode = e.target.value; s.scope = []; dirty(); render(); };
+    el.querySelector('.sd').onclick = () => { draft.staff.splice(+el.dataset.i, 1); dirty(); render(); };
+    el.querySelectorAll('[data-x]').forEach(c => c.onclick = () => { const x = c.dataset.x; s.scope = s.scope.includes(x) ? s.scope.filter(y => y !== x) : s.scope.concat(x); c.classList.toggle('on'); dirty(); }); });
+  $$('.srow[data-z]').forEach(el => { const z = draft.zones[+el.dataset.z];
+    el.querySelector('.zn').oninput = e => { const old = z.name; z.name = e.target.value.trim(); draft.staff.forEach(s => { if (s.mode === 'zone') s.scope = s.scope.map(x => x === old ? z.name : x); }); dirty(); };
+    el.querySelector('.zd').onclick = () => { draft.zones.splice(+el.dataset.z, 1); dirty(); render(); };
+    el.querySelectorAll('[data-g]').forEach(c => c.onclick = () => { const g = c.dataset.g; z.groups = z.groups.includes(g) ? z.groups.filter(y => y !== g) : z.groups.concat(g); c.classList.toggle('on'); dirty(); }); });
+  $('#sa').onclick = () => { draft.staff.push({ name: '', mode: 'batch', scope: [] }); dirty(); render(); };
+  $('#za').onclick = () => { draft.zones.push({ name: '第' + (draft.zones.length + 1) + '區', groups: [] }); dirty(); render(); };
+  $('#auto').onclick = () => { const bs = draft.staff.filter(s => s.mode === 'batch' && s.name); if (!bs.length) return toast('先新增「負責梯次」的工作人員');
+    bs.forEach(s => (s.scope = [])); D.batches.forEach((b, i) => bs[i % bs.length].scope.push(b.id)); dirty(); render(); toast('已輪流分配，記得按儲存'); };
+  $('#sv').onclick = () => { if (draft.staff.some(s => !s.name)) return toast('有工作人員沒填姓名'); post({ staff: draft.staff, zones: draft.zones.filter(z => z.name) }); };
+  $$('[data-mt]').forEach(b => b.onclick = () => post({ mapType: b.dataset.mt }, '席位圖設定已更新'));
+  const mf = $('#mf'); if (mf) mf.onchange = () => uploadMap(mf.files[0]);
+  const mg = $('#mg'); if (mg) mg.onchange = e => { markG = e.target.value; };
+  const ms = $('#mstart'); if (ms) ms.onclick = () => { markG = $('#mg').value; markStep = 1; markP1 = null; render(); };
+  const mc = $('#mclr'); if (mc) mc.onclick = () => { const g = $('#mg').value; draft.points = draft.points.filter(p => p.g !== g); post({ points: draft.points }, g + ' 已清除'); };
+  const mk = $('#mk'); if (mk) mk.onclick = e => {
+    if (!markStep) return;
+    const r = mk.getBoundingClientRect(), pt = { x: +((e.clientX - r.left) / r.width).toFixed(4), y: +((e.clientY - r.top) / r.height).toFixed(4) };
+    if (markStep === 1) { markP1 = pt; markStep = 2; render(); return; }
+    draft.points = draft.points.filter(p => p.g !== markG).concat({ g: markG, x1: markP1.x, y1: markP1.y, x2: pt.x, y2: pt.y });
+    const g = markG, nextG = seatGroups().find(x => !draft.points.some(p => p.g === x));
+    markStep = 0; markP1 = null; markG = nextG || markG;
+    post({ points: draft.points }, g + ' 已標好' + (nextG ? '，下一排：' + nextG : ''));
+  };
+  $('#rl').onclick = () => start(true);
+  $('#rs').onclick = async e => { const b = e.target; if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '確定清除？再按一次（紀錄會先備份）'; return; }
+    try { const r = await call({ a: 'reset', k: cfg.key }, true); if (!r.ok) throw 0; serverOps = []; ver = 0; queue = []; save('lb-queue', queue); save('lb-ops', []); rebuildStatus(); toast('已清除，紀錄已備份在試算表'); sync(); } catch (x) { toast('清除失敗'); } };
+}
+async function uploadMap(file) {
+  if (!file) return;
+  const tip = $('#mfs'); tip.textContent = '處理中…';
+  try {
+    let canvas;
+    if (file.type === 'application/pdf') {
+      if (!window.pdfjsLib) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js'; s.onload = ok; s.onerror = no; document.head.appendChild(s); });
+      pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise, page = await pdf.getPage(1);
+      const vp0 = page.getViewport({ scale: 1 }), vp = page.getViewport({ scale: Math.min(4, 2400 / vp0.width) });
+      canvas = document.createElement('canvas'); canvas.width = vp.width; canvas.height = vp.height;
+      await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
+    } else {
+      const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = URL.createObjectURL(file); });
+      const k = Math.min(1, 2400 / Math.max(img.width, img.height));
+      canvas = document.createElement('canvas'); canvas.width = img.width * k; canvas.height = img.height * k;
+      const c = canvas.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, canvas.width, canvas.height); c.drawImage(img, 0, 0, canvas.width, canvas.height);
+    }
+    const url = canvas.toDataURL('image/jpeg', 0.82);
+    tip.textContent = `上傳中（${Math.round(url.length * 0.75 / 1024)} KB）…`;
+    const r = await call({ a: 'uploadMap', k: cfg.key, mime: 'image/jpeg', b64: url.split(',')[1] }, true);
+    if (!r.ok) throw new Error(r.err);
+    mapImg = { file: r.file, src: url }; save('lb-map', mapImg);
+    boot.settings.mapType = '圖片'; boot.settings.mapFile = r.file; markG = seatGroups()[0]; render(); toast('席位圖已上傳，開始標位置吧');
+  } catch (e) { tip.textContent = '上傳失敗：' + (e.message || '請換一個檔案'); }
+}
+function toast(msg) {
+  let t = $('#toast'); if (!t) { t = document.createElement('div'); t.id = 'toast'; t.style.cssText = 'position:fixed;left:50%;top:calc(84px + env(safe-area-inset-top,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:99px;font-size:15px;z-index:20;max-width:90vw;text-align:center'; document.body.appendChild(t); }
+  t.textContent = msg; t.hidden = false; clearTimeout(t._h); t._h = setTimeout(() => (t.hidden = true), 2600);
+}
+
+/* ---------- 登入 ---------- */
+async function showLogin(msg) {
+  $('#hdr').hidden = true;
+  const demo = await ensureDemo();
+  $('#main').innerHTML = `<form class="login" id="lf"><h2>拉班助手</h2>
+    ${msg ? `<p class="warn">${esc(msg)}</p>` : ''}
+    ${!cfg.api || cfg.api === 'demo' ? `<label class="muted">系統網址（請向典禮組索取，或直接開啟他們給的連結）<input id="api" style="font-size:15px;letter-spacing:0;text-align:left" value="${esc(cfg.api === 'demo' ? '' : cfg.api || '')}" placeholder="https://script.google.com/macros/s/…/exec"></label>` : ''}
+    <label class="muted">活動碼<input id="key" inputmode="numeric" autocomplete="off" value=""></label>
+    <button class="btn pri" style="justify-content:center;min-height:52px;font-size:18px">進入</button>
+    ${demo ? `<button type="button" class="btn" id="demo" style="justify-content:center">示範模式（資料只在這台裝置）</button><p class="muted">示範模式活動碼 111111，管理碼 22222222。</p>` : ''}
+  </form>`;
+  $('#lf').onsubmit = async e => { e.preventDefault();
+    const api = $('#api') ? $('#api').value.trim() : cfg.api;
+    if (!api) return showLogin('請填系統網址');
+    cfg.api = api; cfg.key = $('#key').value.trim(); save('lb-cfg', cfg); start(true); };
+  const d = $('#demo'); if (d) d.onclick = () => { cfg.api = 'demo'; cfg.key = $('#key').value.trim() || '22222222'; save('lb-cfg', cfg); start(true); };
+}
+function pickName() {
+  const names = (boot.staff || []).map(s => s.name).filter(Boolean);
+  $('#sheet').innerHTML = `<h3>你是哪一位？</h3><p class="muted">選自己的名字，「我的任務」就會只顯示你負責的部分；按下的按鈕也會記上你的名字。</p>
+    <div class="chips" style="max-height:none">${names.map(n => `<button class="btn ${n === cfg.me ? 'on' : ''}" data-n="${esc(n)}">${esc(n)}</button>`).join('')}</div>
+    <form id="nf" class="row" style="margin-top:14px"><input id="nn" placeholder="不在名單上？輸入姓名" style="flex:1"><button class="btn pri">確定</button></form>`;
+  $$('[data-n]').forEach(b => b.onclick = () => setMe(b.dataset.n));
+  $('#nf').onsubmit = e => { e.preventDefault(); const v = $('#nn').value.trim(); if (v) setMe(v); };
+  $('#dlg').showModal();
+}
+function setMe(n) { cfg.me = n; save('lb-cfg', cfg); $('#dlg').close(); location.hash = 'mine'; render(); }
+function logout(msg) { cfg = { api: cfg.api }; save('lb-cfg', cfg); ['lb-boot', 'lb-ops', 'lb-ver', 'lb-map'].forEach(k => localStorage.removeItem(k)); boot = D = null; showLogin(msg); }
+
+async function start(fresh) {
+  if (cfg.api === 'demo' && !(await ensureDemo())) { cfg.api = ''; save('lb-cfg', cfg); }
+  if (!cfg.api || !cfg.key) return showLogin();
+  const cached = load('lb-boot');
+  if (cached && !fresh) { applyBoot(cached); cfg.role = cached.role; rebuildStatus(); render(); sync(); if (S().mapType === '圖片' && !mapImg) fetchMap(); return; }
+  $('#main').innerHTML = '<p class="empty">下載拉班資料中…</p>';
+  try {
+    const r = await call({ a: 'boot', k: cfg.key });
+    if (!r.ok) return showLogin(r.err === 'bad_code' ? '活動碼不正確' : '讀取失敗：' + r.err);
+    serverOps = r.ops || []; ver = r.ver || 0; delete r.ops;
+    cfg.role = r.role; save('lb-cfg', cfg);
+    applyBoot(r); saveBoot(); save('lb-ops', serverOps); save('lb-ver', ver);
+    rebuildStatus(); online = true;
+    if (S().mapType === '圖片' && (!mapImg || mapImg.file !== S().mapFile)) fetchMap();
+    if (!cfg.me) pickName();
+    render(); sync();
+  } catch (e) {
+    if (cached) { applyBoot(cached); rebuildStatus(); online = false; render(); sync(); toast('目前離線，先用手機裡的資料'); }
+    else showLogin('連不上系統，請確認網址與網路');
+  }
+}
+
+let qt; $('#q').oninput = () => { clearTimeout(qt); qt = setTimeout(render, 120); };
+$('#q').onsearch = () => render();
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !/claude|claudeusercontent/.test(location.hostname)) navigator.serviceWorker.register('sw.js').catch(() => {});
+start(false);
+}
