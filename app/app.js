@@ -20,7 +20,8 @@ let cfg = load('lb-cfg') || {};
 if (qs.get('api')) { cfg.api = qs.get('api'); save('lb-cfg', cfg); history.replaceState(null, '', location.pathname + location.hash); }
 let boot = null, D = null, A = {}, P = {}, B = {}, BY = {}, PAIR = {}, SEATP = {}, GSEATS = {};
 let serverOps = load('lb-ops') || [], ver = load('lb-ver') || 0, queue = load('lb-queue') || [];
-let saveSeq = 0, savingAdmin = 0;
+let saveSeq = 0, savingAdmin = 0, resetMsg = '';
+const showRs = () => { const m = $('#rsmsg'); if (m) m.textContent = resetMsg; };
 let st = {}, online = true, lastSync = 0, mapImg = load('lb-map'), dirtyAdmin = false;
 let demoSheets = null;
 
@@ -611,7 +612,7 @@ function renderAdmin() {
     <p class="muted">給拉班人員的連結（他們看不到後台）：<br><b style="overflow-wrap:anywhere">${esc(staffLink())}</b></p>
     <p class="muted">組長的管理碼在試算表「_管理者」分頁，每人一組；刪掉那一列就停用。</p>
     <p class="muted">受獎資料直接在 Google 試算表修改（例如補上 C 會務輔導有功獎），改完按「重新讀取試算表」，所有人的手機會在下次開啟時更新。</p>
-    <div class="tools"><button class="btn" id="rl">重新讀取試算表</button><button class="btn warnb" id="rs">清除所有勾選（演練後用）</button></div></div>`;
+    <div class="tools"><button class="btn" id="rl">重新讀取試算表</button><button class="btn warnb" id="rs">清除所有勾選（演練後用）</button></div><p class="muted" id="rsmsg" role="status">${esc(resetMsg)}</p></div>`;
 
   // 先改畫面、再背景存到試算表（Apps Script 回應常要好幾秒，不讓組長乾等）
   const post = async (set, msg) => {
@@ -668,7 +669,17 @@ function renderAdmin() {
   };
   $('#rl').onclick = () => start(true);
   $('#rs').onclick = async e => { const b = e.target; if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '確定清除？再按一次（紀錄會先備份）'; return; }
-    try { const r = await call({ a: 'reset', k: cfg.key }, true); if (!r.ok) throw 0; serverOps = []; ver = 0; queue = []; save('lb-queue', queue); save('lb-ops', []); rebuildStatus(); toast('已清除，紀錄已備份在試算表'); sync(); } catch (x) { toast('清除失敗'); } };
+    b.disabled = true; b.textContent = '清除中…（約 5–15 秒）';
+    let r;
+    try { r = await call({ a: 'reset', k: cfg.key }, true); } catch (x) { r = { ok: false, err: 'network' }; }
+    b.disabled = false; delete b.dataset.sure; b.textContent = '清除所有勾選（演練後用）';
+    if (!r.ok) {
+      const why = { network: '連不到試算表，請確認網路', admin_only: '這組碼沒有後台權限', bad_code: '管理碼已更換，請重新登入', bad_action: '試算表上的 Apps Script 是舊版，請照說明「部署新版本」' }[r.err] || r.err;
+      resetMsg = '清除失敗：' + why; showRs(); toast('清除失敗'); return;
+    }
+    serverOps = []; ver = 0; queue = []; save('lb-queue', queue); save('lb-ops', []); rebuildStatus();
+    resetMsg = r.cleared != null ? `已清除 ${r.cleared} 筆${r.backup ? `，備份在試算表分頁「${r.backup}」` : ''}。所有人的手機幾秒內會歸零。` : '已清除，紀錄已備份在試算表。';
+    showRs(); toast('已清除'); sync(); };
 }
 /* ---------- Excel 座位表上傳 ---------- */
 let gridDraft = null;   // { file, sheets:{name: rows}, pick, rows, report }

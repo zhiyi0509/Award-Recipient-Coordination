@@ -230,12 +230,27 @@ function mapImage_(s) {
   return { ok: true, file: id, mime: b.getContentType(), b64: Utilities.base64Encode(b.getBytes()) };
 }
 function reset_() {
-  const ss = SpreadsheetApp.getActive();
-  const sh = ss.getSheetByName(SH.log);
-  // 演練紀錄另存一份再清空，不直接刪掉
-  sh.copyTo(ss).setName('_狀態備份_' + Utilities.formatDate(new Date(), 'Asia/Taipei', 'MMdd_HHmm'));
-  if (sh.getLastRow() > 1) sh.deleteRows(2, sh.getLastRow() - 1);
-  CacheService.getScriptCache().removeAll(['ver', 'ops', 'ids']);
-  bump_('sv');
-  return { ok: true, ver: 0 };
+  // 演練後清除：先把紀錄抄到一個新的備份分頁，再清空 _狀態（只清內容，不刪列，避免「無法刪除所有未凍結的列」）
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);   // 不和工作人員正在送出的按鈕打架
+  try {
+    const ss = SpreadsheetApp.getActive();
+    const head = [['時間', '編號', '狀態', '人員', 'opId']];
+    const sh = ss.getSheetByName(SH.log) || ss.insertSheet(SH.log);
+    const last = sh.getLastRow();
+    let backup = '';
+    if (last > 1) {
+      const data = sh.getRange(1, 1, last, 5).getDisplayValues();
+      const base = '_狀態備份_' + Utilities.formatDate(new Date(), 'Asia/Taipei', 'MMdd_HHmm');
+      backup = base; for (let i = 2; ss.getSheetByName(backup); i++) backup = base + '_' + i;   // 同一分鐘按兩次也不會撞名
+      const bk = ss.insertSheet(backup, ss.getNumSheets());
+      bk.getRange(1, 1, data.length, 5).setNumberFormat('@').setValues(data);
+      sh.getRange(2, 1, last - 1, Math.max(5, sh.getLastColumn())).clearContent();
+    }
+    sh.getRange(1, 1, 1, 5).setValues(head);
+    CacheService.getScriptCache().removeAll(['ver', 'ops', 'ids']);
+    bump_('sv');
+    SpreadsheetApp.flush();
+    return { ok: true, ver: 0, backup, cleared: Math.max(0, last - 1) };
+  } finally { lock.releaseLock(); }
 }

@@ -45,7 +45,7 @@
           if (!Array.isArray(p.rows) || !p.rows.length) return { ok: false, err: 'bad_grid' };
           db.grid = p.rows; S['席位圖類型'] = 'Excel'; db.sv++; persist(); return Object.assign({ ok: true }, state());
         case 'map': return db.map ? Object.assign({ ok: true, file: S['席位圖檔案ID'] }, db.map) : { ok: false, err: 'no_map' };
-        case 'reset': db.log = []; db.sv++; persist(); return { ok: true, ver: 0 };
+        case 'reset': { const n = db.log.length; db.log = []; db.sv++; persist(); return { ok: true, ver: 0, cleared: n, backup: n ? '_狀態備份_示範' : '' }; }
       }
       return { ok: false, err: 'bad_action' };
     };
