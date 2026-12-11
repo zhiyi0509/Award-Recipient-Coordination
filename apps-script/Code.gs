@@ -52,18 +52,23 @@ function doPost(e) {
 
 function handle_(p) {
   try {
-    const s = readSettings_();
+    // 設定與管理碼放快取 30 秒：30 支手機每幾秒同步一次，不必每次都去讀試算表
+    const a = auth_(), s = a.s;   // auth_ 先讀版本號再讀設定，避免拿到「新版本號＋舊設定」
     const k = String(p.k || '').trim();
     // 管理碼：_設定 的總管理碼，或 _管理者 分頁裡任何一位組長的碼
-    const mgr = k ? rows_(SH.mgr).find(r => String(r[1]).trim() === k) : null;
+    const mgr = k ? a.mgrs.find(r => String(r[1]).trim() === k) : null;
     const isMaster = k && k === String(s['管理碼']).trim();
     const role = mgr || isMaster ? 'admin' : k && k === String(s['活動碼']).trim() ? 'staff' : '';
     if (!role) return out_({ ok: false, err: 'bad_code' });
     const adminName = mgr ? mgr[0] : isMaster ? '總管理者' : '';
     const need = r => { if (r === 'admin' && role !== 'admin') throw new Error('admin_only'); };
     switch (p.a) {
-      case 'boot': return out_(Object.assign({ ok: true, role, adminName, sheets: readAwardSheets_() }, state_(s), statusAll_()));
-      case 'poll': return out_(poll_(Number(p.v || 0), Number(p.sv || 0), s));
+      case 'boot': return out_(Object.assign({ ok: true, role, adminName, sheets: readAwardSheets_() }, state_(s, a.sv), statusAll_()));
+      case 'poll': {   // 有待傳的按鈕就順便寫入，一次來回完成「送出＋同步」
+        let ops = p.ops; if (typeof ops === 'string') { try { ops = JSON.parse(ops); } catch (e) { ops = null; } }
+        if (Array.isArray(ops) && ops.length) mark_(ops);
+        return out_(Object.assign(poll_(Number(p.v || 0), Number(p.sv || 0), s, a.sv), { marked: true }));
+      }
       case 'mark': return out_(mark_(p.ops || []));
       case 'map': return out_(mapImage_(s));
       case 'admin': need('admin'); return out_(adminSave_(p.set || {}, adminName));
@@ -94,6 +99,20 @@ function readSettings_() {
   const o = {}; if (sh) sh.getDataRange().getDisplayValues().slice(1).forEach(r => (o[r[0]] = r[1]));
   return o;
 }
+function auth_() {
+  const sv = sv_(), c = CacheService.getScriptCache(), hit = c.get('auth');
+  if (hit) { const a = JSON.parse(hit); if (a.sv === sv) return a; }
+  // 設定改過（版本號變了）就重讀；版本號在讀試算表「之前」取得，所以快取裡的設定一定不比版本號舊
+  const a = { sv, s: readSettings_(), mgrs: rows_(SH.mgr).map(r => [r[0], r[1]]) };
+  c.put('auth', JSON.stringify(a), 30);
+  return a;
+}
+function sv_() {
+  const c = CacheService.getScriptCache(), hit = c.get('sv');
+  if (hit !== null) return Number(hit);
+  const v = Number(PropertiesService.getScriptProperties().getProperty('sv') || 0);
+  c.put('sv', String(v), 21600); return v;
+}
 function writeSetting_(k, v) {
   const sh = SpreadsheetApp.getActive().getSheetByName(SH.set);
   const rows = sh.getDataRange().getValues();
@@ -105,19 +124,31 @@ function rows_(name) {
   return sh ? sh.getDataRange().getDisplayValues().slice(1).filter(r => r[0]) : [];
 }
 const list_ = v => String(v || '').split(/[,，、\s]+/).filter(Boolean);
-function state_(s) {
-  return {
-    sv: Number(PropertiesService.getScriptProperties().getProperty('sv') || 0),
+function state_(s, svIn) {
+  // 後台一改設定，30 支手機會在幾秒內同時來拿新設定：分工、區域、座位表這些較大的資料同一版只讀一次試算表
+  const c = CacheService.getScriptCache(), sv = svIn == null ? sv_() : svIn, key = 'heavy_' + sv;
+  let heavy = null;
+  const hit = c.get(key);
+  if (hit) heavy = JSON.parse(hit);
+  else {
+    heavy = {
+      staff: rows_(SH.staff).map(r => ({ name: r[0], mode: r[1] === '區域' ? 'zone' : 'batch', scope: list_(r[2]) })),
+      zones: rows_(SH.zone).map(r => ({ name: r[0], groups: list_(r[1]) })),
+      grid: readGrid_(),
+      points: rows_(SH.pts).map(r => ({ g: r[0], x1: +r[1], y1: +r[2], x2: +r[3], y2: +r[4] })),
+    };
+    try { c.put(key, JSON.stringify(heavy), 600); } catch (e) { /* 超過快取大小就不存 */ }
+  }
+  return Object.assign({
+    sv,
     settings: { current: s['目前梯次'] || '', ahead: Number(s['提前梯數'] || 3), mapType: s['席位圖類型'] || '無', mapFile: s['席位圖檔案ID'] || '', split: s['分工模式'] === '同一畫面' ? '同一畫面' : '分工' },
-    staff: rows_(SH.staff).map(r => ({ name: r[0], mode: r[1] === '區域' ? 'zone' : 'batch', scope: list_(r[2]) })),
-    zones: rows_(SH.zone).map(r => ({ name: r[0], groups: list_(r[1]) })),
-    grid: readGrid_(),
-    points: rows_(SH.pts).map(r => ({ g: r[0], x1: +r[1], y1: +r[2], x2: +r[3], y2: +r[4] })),
-  };
+  }, heavy);
 }
 function bump_(key) {
   const p = PropertiesService.getScriptProperties();
-  const v = Number(p.getProperty(key) || 0) + 1; p.setProperty(key, String(v)); return v;
+  const v = Number(p.getProperty(key) || 0) + 1; p.setProperty(key, String(v));
+  CacheService.getScriptCache().putAll({ [key]: String(v) }, 21600); CacheService.getScriptCache().remove('auth');
+  return v;
 }
 
 /* ---------------- 狀態（勾選紀錄） ---------------- */
@@ -131,14 +162,14 @@ function statusAll_() {
   const rows = logRows_();
   return { ver: rows.length, ops: rows.map(op_) };
 }
-function poll_(v, sv, s) {
+function poll_(v, sv, s, curSv) {
   const c = CacheService.getScriptCache();
   const cv = c.get('ver');
   let ver, ops;
   if (cv === null) { const all = logRows_(); ver = all.length; c.put('ver', String(ver), 21600); ops = all.slice(Math.min(v, ver)).map(op_); }
   else ver = Number(cv);
   if (v > ver) {   // 後台清除過狀態（演練後重設）→ 要求手機整批重來
-    return Object.assign({ ok: true, reset: true }, statusAll_(), state_(s));
+    return Object.assign({ ok: true, reset: true }, statusAll_(), state_(s, curSv));
   }
   if (ops) { /* 已讀 */ }
   else if (ver === v) ops = [];
@@ -148,8 +179,7 @@ function poll_(v, sv, s) {
     else ops = logRows_().slice(v).map(op_);
   }
   const res = { ok: true, ver, ops };
-  const curSv = Number(PropertiesService.getScriptProperties().getProperty('sv') || 0);
-  if (curSv !== sv) Object.assign(res, state_(s));
+  if (curSv !== sv) Object.assign(res, state_(s, curSv));
   return res;
 }
 function mark_(ops) {

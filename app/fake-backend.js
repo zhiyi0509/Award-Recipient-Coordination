@@ -21,9 +21,10 @@
       switch (p.a) {
         case 'boot': return Object.assign({ ok: true, role, adminName, sheets: awardSheets(), ver: log.length, ops: log.map(op) }, state());
         case 'poll': {
+          if (Array.isArray(p.ops) && p.ops.length) handle(Object.assign({}, p, { a: 'mark' }));
           const v = +p.v || 0;
           if (v > log.length) return Object.assign({ ok: true, reset: true, ver: log.length, ops: log.map(op) }, state());
-          const r = { ok: true, ver: log.length, ops: log.slice(v).map(op) };
+          const r = { ok: true, marked: true, ver: log.length, ops: log.slice(v).map(op) };
           return +p.sv !== db.sv ? Object.assign(r, state()) : r;
         }
         case 'mark': {

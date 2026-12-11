@@ -86,12 +86,14 @@ async function flush() {
   const r = await call({ a: 'mark', k: cfg.key, ops }, true);
   if (!r.ok) throw new Error(r.err);
 }
-let timer;
+let timer, fails = 0;
 async function sync() {
   clearTimeout(timer);
   try {
-    await flush();
-    const r = await call({ a: 'poll', k: cfg.key, v: ver, sv: boot.sv || 0 });
+    // 有待傳的按鈕：和同步合成一次請求（30 人同時用時，請求數少一半）
+    const ops = queue.slice(0, 50);
+    const r = ops.length ? await call({ a: 'poll', k: cfg.key, v: ver, sv: boot.sv || 0, ops }, true) : await call({ a: 'poll', k: cfg.key, v: ver, sv: boot.sv || 0 });
+    if (ops.length && r.ok && !r.marked) await flush();   // 舊版後端不認得合併請求，改用舊方式送
     if (!r.ok) { if (r.err === 'bad_code') return logout('活動碼已更換，請重新輸入'); throw new Error(r.err); }
     online = true; lastSync = Date.now();
     let changed = false;
@@ -102,9 +104,12 @@ async function sync() {
     save('lb-ops', serverOps); save('lb-ver', ver);
     rebuildStatus(); save('lb-queue', queue);
     if (changed) refresh();
-  } catch (e) { online = false; }
+    fails = 0;
+  } catch (e) { online = false; fails++; }
   setNet();
-  timer = setTimeout(sync, !online ? 5000 : document.hidden ? 15000 : 3000);
+  // 每台手機錯開一點時間；連不上或後端忙碌時逐步放慢（5→10→20→30 秒），不會一起狂打後端
+  const wait = !online ? Math.min(30000, 5000 * 2 ** Math.min(3, fails - 1)) : document.hidden ? 15000 : 3500;
+  timer = setTimeout(sync, wait + Math.random() * 1500);
 }
 addEventListener('online', () => sync());
 addEventListener('offline', () => { online = false; setNet(); });
@@ -612,7 +617,8 @@ function renderAdmin() {
     <p class="muted">給拉班人員的連結（他們看不到後台）：<br><b style="overflow-wrap:anywhere">${esc(staffLink())}</b></p>
     <p class="muted">組長的管理碼在試算表「_管理者」分頁，每人一組；刪掉那一列就停用。</p>
     <p class="muted">受獎資料直接在 Google 試算表修改（例如補上 C 會務輔導有功獎），改完按「重新讀取試算表」，所有人的手機會在下次開啟時更新。</p>
-    <div class="tools"><button class="btn" id="rl">重新讀取試算表</button><button class="btn warnb" id="rs">清除所有勾選（演練後用）</button></div><p class="muted" id="rsmsg" role="status">${esc(resetMsg)}</p></div>`;
+    <div class="tools"><button class="btn" id="rl">重新讀取試算表</button><button class="btn warnb" id="rs">清除所有勾選（演練後用）</button></div><p class="muted" id="rsmsg" role="status">${esc(resetMsg)}</p></div>
+  ${loadPanel()}`;
 
   // 先改畫面、再背景存到試算表（Apps Script 回應常要好幾秒，不讓組長乾等）
   const post = async (set, msg) => {
@@ -668,6 +674,7 @@ function renderAdmin() {
     post({ points: draft.points }, g + ' 已標好' + (nextG ? '，下一排：' + nextG : ''));
   };
   $('#rl').onclick = () => start(true);
+  bindLoad();
   $('#rs').onclick = async e => { const b = e.target; if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '確定清除？再按一次（紀錄會先備份）'; return; }
     b.disabled = true; b.textContent = '清除中…（約 5–15 秒）';
     let r;
@@ -681,6 +688,72 @@ function renderAdmin() {
     resetMsg = r.cleared != null ? `已清除 ${r.cleared} 筆${r.backup ? `，備份在試算表分頁「${r.backup}」` : ''}。所有人的手機幾秒內會歸零。` : '已清除，紀錄已備份在試算表。';
     showRs(); toast('已清除'); sync(); };
 }
+/* ---------- 壓力測試：從這台電腦模擬 N 支手機，用真正的後端跑一段時間 ---------- */
+const lt = { n: 30, sec: 60, marks: true, run: false, stop: false, t0: 0, lat: [], ok: 0, bad: 0, errs: {}, marked: 0 };
+function loadPanel() {
+  return `<div class="panel"><h3 style="margin-top:0">壓力測試（演練時用）</h3>
+    <p class="muted">從這台電腦模擬多支手機同時使用：每支每 3.5～5 秒同步一次，並隨機按「已到授獎區」再取消，用的是真正的試算表後端。<b>典禮進行中不要按。</b></p>
+    <div class="row"><label>模擬 <input id="ltn" type="number" min="1" max="60" value="${lt.n}" style="width:5em"> 支手機</label>
+      <label>跑 <input id="lts" type="number" min="20" max="300" value="${lt.sec}" style="width:5em"> 秒</label>
+      <label><input id="ltm" type="checkbox" ${lt.marks ? 'checked' : ''}> 也按按鈕（測完要清除）</label></div>
+    <div class="tools"><button class="btn pri" id="ltgo" ${lt.run ? 'hidden' : ''}>開始測試</button><button class="btn" id="ltstop" ${lt.run ? '' : 'hidden'}>停止</button></div>
+    <div id="ltbox">${loadReport()}</div></div>`;
+}
+function pct(a, q) { if (!a.length) return 0; const s = a.slice().sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(q * s.length))]; }
+function loadReport() {
+  if (!lt.t0) return '';
+  const n = lt.ok + lt.bad, el = ((lt.run ? Date.now() : lt.t1) - lt.t0) / 1000, okr = n ? lt.ok / n * 100 : 0;
+  const p50 = pct(lt.lat, .5), p95 = pct(lt.lat, .95), mx = lt.lat.length ? Math.max(...lt.lat) : 0;
+  const errs = Object.entries(lt.errs).map(([k, v]) => `${esc(k)} ×${v}`).join('、');
+  const good = okr >= 99 && p95 < 3000, fair = okr >= 95 && p95 < 6000;
+  const verdict = lt.run ? `測試中… ${Math.round(el)} / ${lt.sec} 秒` :
+    good ? `✓ ${lt.n} 支手機同時使用沒問題。` : fair ? `△ 撐得住，但偶爾會慢。手機會自動重試，按下的按鈕不會遺失；可以截圖給開發者看。` : `✗ 後端太忙。請截圖給開發者看。`;
+  return `<p><b class="${lt.run ? '' : good ? '' : 'warn'}">${verdict}</b></p>
+    <ul><li>請求 ${n} 次（每秒 ${el ? (n / el).toFixed(1) : 0} 次）、成功率 <b>${okr.toFixed(1)}%</b></li>
+    <li>回應時間：一般 ${(p50 / 1000).toFixed(1)} 秒、最慢的 5% ${(p95 / 1000).toFixed(1)} 秒、最慢 ${(mx / 1000).toFixed(1)} 秒</li>
+    ${lt.marks ? `<li>模擬按鈕 ${lt.marked} 次${lt.run ? '' : '。測完請按上面的「清除所有勾選」'}</li>` : ''}
+    ${errs ? `<li class="warn">錯誤：${errs}</li>` : ''}</ul>`;
+}
+function showLoad() { const b = $('#ltbox'); if (b) b.innerHTML = loadReport(); }
+function bindLoad() {
+  const go = $('#ltgo'); if (!go) return;
+  $('#ltn').onchange = e => (lt.n = Math.max(1, Math.min(60, +e.target.value || 30)));
+  $('#lts').onchange = e => (lt.sec = Math.max(20, Math.min(300, +e.target.value || 60)));
+  $('#ltm').onchange = e => (lt.marks = e.target.checked);
+  $('#ltstop').onclick = () => (lt.stop = true);
+  go.onclick = () => runLoad();
+}
+async function runLoad() {
+  Object.assign(lt, { run: true, stop: false, t0: Date.now(), t1: 0, lat: [], ok: 0, bad: 0, errs: {}, marked: 0 });
+  render();
+  const end = lt.t0 + lt.sec * 1000, codes = windowBatches().flatMap(b => BY[b.id].map(a => a.code));
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const phone = async i => {
+    let v = ver, sv = boot.sv || 0, mine = '';
+    await sleep(Math.random() * 4000);
+    while (Date.now() < end && !lt.stop) {
+      let ops = [];
+      if (lt.marks && codes.length && Math.random() < 0.2) {   // 每支手機大約每 20 秒按一次
+        if (mine) { ops = [{ id: uid(), code: mine, s: '', by: '壓力測試' + (i + 1), t: new Date().toISOString() }]; mine = ''; }
+        else { mine = codes[Math.floor(Math.random() * codes.length)]; ops = [{ id: uid(), code: mine, s: 'out', by: '壓力測試' + (i + 1), t: new Date().toISOString() }]; }
+      }
+      const t = performance.now();
+      try {
+        const r = ops.length ? await call({ a: 'poll', k: cfg.key, v, sv, ops }, true) : await call({ a: 'poll', k: cfg.key, v, sv });
+        if (!r.ok) throw new Error(r.err || '失敗');
+        if (ops.length && !r.marked) { const m = await call({ a: 'mark', k: cfg.key, ops }, true); if (!m.ok) throw new Error(m.err); }
+        lt.lat.push(performance.now() - t); lt.ok++; lt.marked += ops.length; v = r.ver; if (r.sv) sv = r.sv;
+      } catch (e) {
+        lt.bad++; const k = /Failed to fetch|NetworkError|Load failed/i.test(e.message) ? '連線失敗或被擋（可能是同時太多）' : String(e.message).slice(0, 60); lt.errs[k] = (lt.errs[k] || 0) + 1;
+      }
+      await sleep(3500 + Math.random() * 1500);
+    }
+  };
+  const tick = setInterval(showLoad, 1000);
+  await Promise.all(Array.from({ length: lt.n }, (_, i) => phone(i)));
+  clearInterval(tick); lt.run = false; lt.t1 = Date.now(); render(); sync();
+}
+
 /* ---------- Excel 座位表上傳 ---------- */
 let gridDraft = null;   // { file, sheets:{name: rows}, pick, rows, report }
 const normSeat = v => String(v ?? '').trim().toUpperCase().replace(/[－–—‐−ー]/g, '-').replace(/\s+/g, '');
