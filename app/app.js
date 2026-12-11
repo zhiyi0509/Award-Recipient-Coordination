@@ -64,7 +64,8 @@ function rebuildStatus() {
 const S = () => boot.settings || {};
 const curIdx = () => { const i = D.batches.findIndex(b => b.id === S().current); return i < 0 ? 0 : i; };
 const windowBatches = () => D.batches.slice(curIdx(), curIdx() + 1 + Number(S().ahead ?? 3));
-const me = () => (boot.staff || []).find(s => s.name === cfg.me);
+const sameScreen = () => S().split === '同一畫面';
+const me = () => (sameScreen() ? null : (boot.staff || []).find(s => s.name === cfg.me));
 const groupsOfZones = names => new Set((boot.zones || []).filter(z => names.includes(z.name)).flatMap(z => z.groups));
 const isDone = a => st[a.code]?.s === 'out' || a.absent;
 const doneCount = id => BY[id].filter(isDone).length;
@@ -205,7 +206,9 @@ function renderMine() {
   const m = me(), w = windowBatches();
   let html = '';
   if (!m || !m.scope.length) {
-    html = `<h2>接下來要拉的梯次</h2><p class="muted">${cfg.me ? '後台還沒幫你分配任務，' : ''}先顯示「台上＋提前 ${S().ahead ?? 3} 梯」。</p><div class="blist">${w.map(batchRow).join('')}</div>`;
+    const why = sameScreen() ? '全部工作人員看同一個畫面' : cfg.me ? '後台還沒幫你分配任務' : '';
+    html = `<h2>接下來要拉的梯次</h2><p class="muted">${why ? why + '，' : ''}顯示「台上＋提前 ${S().ahead ?? 3} 梯」。有人按下「已帶出」，大家的手機會同時更新。</p><div class="blist">${w.map(batchRow).join('')}</div>` +
+      w.map(b => `<div class="gh" id="g-${esc(b.id)}"><b>${esc(b.id)} ${esc(b.title)}</b><span class="muted">${doneCount(b.id)}/${b.count}</span></div>` + BY[b.id].map(card).join('')).join('');
   } else if (m.mode === 'batch') {
     const mine = m.scope.map(id => B[id]).filter(Boolean);
     const act = mine.filter(b => w.includes(b));
@@ -471,7 +474,9 @@ function renderMap(hl) {
     return renderGridMap(hl, tg, head);
   } else {
     const hp = hl && pidOfCode(normSeat(hl));
-    $('#main').innerHTML = `<h2>席位圖</h2><p class="empty">後台還沒設定席位圖。</p>${hp ? `<div class="where"><div><div>${esc(P[hp].name)} 的席位</div><b>${esc(P[hp].seat)}</b></div><div><button class="btn" data-p="${esc(hp)}">看全部資料</button></div></div>` : ''}`;
+    if (type === '圖片' && !mapImg) fetchMap();
+    const why = type === '圖片' ? '席位圖下載中…（第一次要有網路）' : type === 'Excel' ? '後台選了 Excel 座位表，但還沒上傳。' : '後台還沒設定席位圖。';
+    $('#main').innerHTML = `<h2>席位圖</h2><p class="empty">${why}${cfg.api === 'demo' ? '<br>示範模式的資料只存在這台裝置的這個瀏覽器，別支手機看不到後台的設定。' : ''}</p>${hp ? `<div class="where"><div><div>${esc(P[hp].name)} 的席位</div><b>${esc(P[hp].seat)}</b></div><div><button class="btn" data-p="${esc(hp)}">看全部資料</button></div></div>` : ''}`;
   }
   bind();
 }
@@ -572,6 +577,7 @@ function renderAdmin() {
   const unzoned = groups.filter(g => !draft.zones.some(z => z.groups.includes(g)));
   const marked = new Set(draft.points.map(p => p.g));
   $('#main').innerHTML = `<h2>後台</h2>
+  ${cfg.api === 'demo' ? '<div class="panel" style="background:var(--safbg);color:var(--saf)"><b>示範模式：這裡的設定只存在這台裝置的這個瀏覽器。</b><br>同一個瀏覽器開「拉班人員畫面」看得到；別支手機、別的瀏覽器看不到。要 20 位工作人員即時同步，請接上 Google 試算表（正式系統）。</div>' : ''}
   <div class="panel"><h3 style="margin-top:0">典禮進行</h3>
     <select id="cb" style="width:100%">${D.batches.map(b => opt(b.id, cur.id, b.id + ' ' + b.title)).join('')}</select>
     <div style="display:grid;grid-template-columns:1fr 2fr;gap:8px;margin-top:8px"><button class="btn" id="pv" style="justify-content:center">◀ 上一梯</button><button class="btn pri" id="nx" style="justify-content:center;font-size:18px">下一梯 ▶</button></div>
@@ -579,7 +585,10 @@ function renderAdmin() {
     <p class="muted">目前拉班範圍：${w.slice(1).map(b => esc(b.id)).join('、') || '—'}。按「下一梯」後所有人的手機會自動更新。</p></div>
   <div class="panel"><h3 style="margin-top:0">全場進度</h3><div class="blist">${w.map(batchRow).join('')}</div>
     ${miss.length ? `<p class="warn">找不到 ${miss.length} 人：${miss.map(a => esc(a.code + ' ' + a.name + '（' + a.seat + '）')).join('、')}</p>` : ''}</div>
-  <div class="panel"><h3 style="margin-top:0">工作人員分工（${draft.staff.length} 人）</h3>
+  <div class="panel"><h3 style="margin-top:0">工作人員畫面</h3>
+    <div class="row"><button class="btn ${sameScreen() ? 'on' : ''}" data-split="同一畫面">全部人看同一畫面</button><button class="btn ${sameScreen() ? '' : 'on'}" data-split="分工">依分工（各看各的）</button></div>
+    <p class="muted">${sameScreen() ? '現在：每個人的「我的任務」都一樣，列出台上＋提前幾梯的所有受獎人。下面的分工設定會保留，切回「依分工」就生效。' : '現在：每人只看到自己負責的梯次或區域；沒被分配到的人看全部。'}</p></div>
+  <div class="panel" ${sameScreen() ? 'style="opacity:.55"' : ''}><h3 style="margin-top:0">工作人員分工（${draft.staff.length} 人）</h3>
     <p class="muted">每人選「負責梯次」或「負責區域」，再點選範圍。工作人員登入時選自己的名字，「我的任務」就只顯示他的部分。</p>
     ${draft.staff.map(staffRow).join('')}
     <div class="tools"><button class="btn" id="sa">＋ 新增工作人員</button><button class="btn" id="auto">自動平均分配梯次</button></div></div>
@@ -625,6 +634,7 @@ function renderAdmin() {
     bs.forEach(s => (s.scope = [])); D.batches.forEach((b, i) => bs[i % bs.length].scope.push(b.id)); dirty(); render(); toast('已輪流分配，記得按儲存'); };
   $('#sv').onclick = () => { if (draft.staff.some(s => !s.name)) return toast('有工作人員沒填姓名'); post({ staff: draft.staff, zones: draft.zones.filter(z => z.name) }); };
   $$('[data-mt]').forEach(b => b.onclick = () => post({ mapType: b.dataset.mt }, '席位圖設定已更新'));
+  $$('[data-split]').forEach(b => b.onclick = () => post({ split: b.dataset.split }, b.dataset.split === '同一畫面' ? '已改成全部人看同一畫面' : '已改成依分工'));
   const mf = $('#mf'); if (mf) mf.onchange = () => uploadMap(mf.files[0]);
   bindGridPanel(post);
   const mg = $('#mg'); if (mg) mg.onchange = e => { markG = e.target.value; };
@@ -784,7 +794,7 @@ async function showLogin(msg) {
 }
 function pickName() {
   const names = (boot.staff || []).map(s => s.name).filter(Boolean);
-  $('#sheet').innerHTML = `<h3>你是哪一位？</h3><p class="muted">選自己的名字，「我的任務」就會只顯示你負責的部分；按下的按鈕也會記上你的名字。</p>
+  $('#sheet').innerHTML = `<h3>你是哪一位？</h3><p class="muted">選自己的名字，按下的按鈕會記上你的名字${sameScreen() ? '' : '；有分工時，「我的任務」只顯示你負責的部分'}。</p>
     <div class="chips" style="max-height:none">${names.map(n => `<button class="btn ${n === cfg.me ? 'on' : ''}" data-n="${esc(n)}">${esc(n)}</button>`).join('')}</div>
     <form id="nf" class="row" style="margin-top:14px"><input id="nn" placeholder="不在名單上？輸入姓名" style="flex:1"><button class="btn pri">確定</button></form>`;
   $$('[data-n]').forEach(b => b.onclick = () => setMe(b.dataset.n));

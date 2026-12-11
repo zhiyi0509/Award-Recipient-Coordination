@@ -7,7 +7,7 @@
  *
  * 試算表分頁：
  *   總表、A-…、B-…（原本的拉班表，照舊維護）
- *   _設定        活動碼、管理碼、目前梯次、提前梯數、席位圖類型、席位圖檔案ID
+ *   _設定        活動碼、管理碼、目前梯次、提前梯數、席位圖類型、席位圖檔案ID、分工模式（分工／同一畫面）
  *   _管理者      姓名 | 管理碼            （組長／管理者，每人一組碼；刪掉那列就停用）
  *   _工作人員    姓名 | 方式(梯次/區域) | 範圍(逗號分隔)
  *   _區域        區域名稱 | 席位群組(逗號分隔，例如 B-1,B-2)
@@ -17,7 +17,7 @@
  */
 
 const SH = { set: '_設定', mgr: '_管理者', staff: '_工作人員', zone: '_區域', pts: '_席位座標', log: '_狀態', grid: '席位圖' };
-const DEFAULTS = [['活動碼', ''], ['管理碼', ''], ['目前梯次', ''], ['提前梯數', '3'], ['席位圖類型', '無'], ['席位圖檔案ID', '']];
+const DEFAULTS = [['活動碼', ''], ['管理碼', ''], ['目前梯次', ''], ['提前梯數', '3'], ['席位圖類型', '無'], ['席位圖檔案ID', ''], ['分工模式', '分工']];
 
 /** 第一次安裝時執行：建立後台分頁、產生活動碼與管理碼 */
 function setup() {
@@ -108,7 +108,7 @@ const list_ = v => String(v || '').split(/[,，、\s]+/).filter(Boolean);
 function state_(s) {
   return {
     sv: Number(PropertiesService.getScriptProperties().getProperty('sv') || 0),
-    settings: { current: s['目前梯次'] || '', ahead: Number(s['提前梯數'] || 3), mapType: s['席位圖類型'] || '無', mapFile: s['席位圖檔案ID'] || '' },
+    settings: { current: s['目前梯次'] || '', ahead: Number(s['提前梯數'] || 3), mapType: s['席位圖類型'] || '無', mapFile: s['席位圖檔案ID'] || '', split: s['分工模式'] === '同一畫面' ? '同一畫面' : '分工' },
     staff: rows_(SH.staff).map(r => ({ name: r[0], mode: r[1] === '區域' ? 'zone' : 'batch', scope: list_(r[2]) })),
     zones: rows_(SH.zone).map(r => ({ name: r[0], groups: list_(r[1]) })),
     grid: readGrid_(),
@@ -182,6 +182,7 @@ function adminSave_(set, who) {
   if (set.current != null) writeSetting_('目前梯次', set.current);
   if (set.ahead != null) writeSetting_('提前梯數', Math.max(0, Math.min(20, Number(set.ahead) || 0)));
   if (set.mapType != null) writeSetting_('席位圖類型', set.mapType);
+  if (set.split != null) writeSetting_('分工模式', set.split === '同一畫面' ? '同一畫面' : '分工');
   const replace = (name, head, rows) => {
     const sh = ss.getSheetByName(name); sh.clearContents(); sh.appendRow(head);
     if (rows.length) sh.getRange(2, 1, rows.length, head.length).setNumberFormat('@').setValues(rows);
