@@ -561,7 +561,7 @@ async function showLogin(msg) {
     ${!cfg.api || cfg.api === 'demo' ? `<label class="muted">系統網址（請向典禮組索取，或直接開啟他們給的連結）<input id="api" style="font-size:15px;letter-spacing:0;text-align:left" value="${esc(cfg.api === 'demo' ? '' : cfg.api || '')}" placeholder="https://script.google.com/macros/s/…/exec"></label>` : ''}
     <label class="muted">${MODE === 'admin' ? '管理碼' : '活動碼'}<input id="key" inputmode="numeric" autocomplete="off" value=""></label>
     <button class="btn pri" style="justify-content:center;min-height:52px;font-size:18px">進入</button>
-    ${demo ? `<button type="button" class="btn" id="demo" style="justify-content:center">示範模式（資料只在這台裝置）</button><p class="muted">示範模式${MODE === 'admin' ? '管理碼 22222222' : '活動碼 111111'}。</p>${MODE === 'staff' ? '<a class="btn" href="admin.html" style="justify-content:center">示範：開啟組長後台（另一個網址）</a>' : '<a class="btn" href="index.html" style="justify-content:center">示範：回拉班人員畫面</a>'}` : ''}
+    ${demo ? `<button type="button" class="btn" id="demo" style="justify-content:center">示範模式（資料只在這台裝置）</button><p class="muted">示範模式${MODE === 'admin' ? '管理碼 22222222' : '活動碼 111111'}。示範資料的受獎人姓名都是假名（例如「王示一」），編號與席位照實際拉班表。</p>${MODE === 'staff' ? '<a class="btn" href="admin.html" style="justify-content:center">示範：開啟組長後台（另一個網址）</a>' : '<a class="btn" href="index.html" style="justify-content:center">示範：回拉班人員畫面</a>'}` : ''}
   </form>`;
   $('#lf').onsubmit = async e => { e.preventDefault();
     const api = $('#api') ? $('#api').value.trim() : cfg.api;
