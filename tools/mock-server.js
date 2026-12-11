@@ -7,7 +7,7 @@ const { createBackend } = require('../app/fake-backend.js');
 const handle = createBackend(JSON.parse(fs.readFileSync(process.argv[2], 'utf8')));
 const port = +(process.argv[3] || 8787);
 const APP = path.join(__dirname, '..', 'app');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.css': 'text/css; charset=utf-8' };
 
 http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');

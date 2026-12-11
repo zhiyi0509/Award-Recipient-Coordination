@@ -12,12 +12,14 @@
     const awardSheets = () => Object.fromEntries(Object.entries(sheets).filter(([n]) => n === '總表' || /^[A-Z]-/.test(n)));
     const op = r => ({ t: r[0], code: r[1], s: r[2], by: r[3], id: r[4] });
     return function handle(p) {
-      const role = p.k === S['管理碼'] ? 'admin' : p.k === S['活動碼'] ? 'staff' : '';
+      const mgr = (opts.managers || [{ name: '組長', code: '33333333' }]).find(m => m.code === p.k);
+      const role = mgr || p.k === S['管理碼'] ? 'admin' : p.k === S['活動碼'] ? 'staff' : '';
       if (!role) return { ok: false, err: 'bad_code' };
+      const adminName = mgr ? mgr.name : role === 'admin' ? '總管理者' : '';
       if (['admin', 'uploadMap', 'reset'].includes(p.a) && role !== 'admin') return { ok: false, err: 'admin_only' };
       const log = db.log;
       switch (p.a) {
-        case 'boot': return Object.assign({ ok: true, role, sheets: awardSheets(), grid, ver: log.length, ops: log.map(op) }, state());
+        case 'boot': return Object.assign({ ok: true, role, adminName, sheets: awardSheets(), grid, ver: log.length, ops: log.map(op) }, state());
         case 'poll': {
           const v = +p.v || 0;
           if (v > log.length) return Object.assign({ ok: true, reset: true, ver: log.length, ops: log.map(op) }, state());

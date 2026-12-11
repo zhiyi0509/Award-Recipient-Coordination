@@ -1,6 +1,6 @@
 /* 離線用：把 App 本身存在手機裡；資料與狀態由 app.js 存在 localStorage。 */
-const CACHE = 'lb-v2';
-const SHELL = ['./', 'index.html', 'app.js', 'model.js', 'fake-backend.js', 'manifest.webmanifest', 'icon.svg'];
+const CACHE = 'lb-v3';
+const SHELL = ['./', 'index.html', 'admin.html', 'styles.css', 'app.js', 'model.js', 'fake-backend.js', 'manifest.webmanifest', 'icon.svg'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {

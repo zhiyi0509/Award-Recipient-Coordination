@@ -8,6 +8,7 @@
  * 試算表分頁：
  *   總表、A-…、B-…（原本的拉班表，照舊維護）
  *   _設定        活動碼、管理碼、目前梯次、提前梯數、席位圖類型、席位圖檔案ID
+ *   _管理者      姓名 | 管理碼            （組長／管理者，每人一組碼；刪掉那列就停用）
  *   _工作人員    姓名 | 方式(梯次/區域) | 範圍(逗號分隔)
  *   _區域        區域名稱 | 席位群組(逗號分隔，例如 B-1,B-2)
  *   _席位座標    群組 | x1 | y1 | x2 | y2   （圖片席位圖：每排第一個、最後一個座位，0~1）
@@ -15,7 +16,7 @@
  *   席位圖       （選用）Excel 式座位表：格子填席位號碼，其他文字當標示（舞台、走道…）
  */
 
-const SH = { set: '_設定', staff: '_工作人員', zone: '_區域', pts: '_席位座標', log: '_狀態', grid: '席位圖' };
+const SH = { set: '_設定', mgr: '_管理者', staff: '_工作人員', zone: '_區域', pts: '_席位座標', log: '_狀態', grid: '席位圖' };
 const DEFAULTS = [['活動碼', ''], ['管理碼', ''], ['目前梯次', ''], ['提前梯數', '3'], ['席位圖類型', '無'], ['席位圖檔案ID', '']];
 
 /** 第一次安裝時執行：建立後台分頁、產生活動碼與管理碼 */
@@ -29,6 +30,9 @@ function setup() {
   const s = readSettings_();
   if (!s['活動碼']) writeSetting_('活動碼', rnd(6));
   if (!s['管理碼']) writeSetting_('管理碼', rnd(8));
+  const mgr = mk(SH.mgr, ['姓名', '管理碼']);
+  if (mgr.getLastRow() < 2) mgr.appendRow(['總管理者', readSettings_()['管理碼']]);
+  mgr.getRange('B:B').setNumberFormat('@');
   mk(SH.staff, ['姓名', '方式', '範圍']);
   mk(SH.zone, ['區域名稱', '席位群組']);
   mk(SH.pts, ['群組', 'x1', 'y1', 'x2', 'y2']);
@@ -49,15 +53,20 @@ function doPost(e) {
 function handle_(p) {
   try {
     const s = readSettings_();
-    const role = p.k && String(p.k) === String(s['管理碼']) ? 'admin' : p.k && String(p.k) === String(s['活動碼']) ? 'staff' : '';
+    const k = String(p.k || '').trim();
+    // 管理碼：_設定 的總管理碼，或 _管理者 分頁裡任何一位組長的碼
+    const mgr = k ? rows_(SH.mgr).find(r => String(r[1]).trim() === k) : null;
+    const isMaster = k && k === String(s['管理碼']).trim();
+    const role = mgr || isMaster ? 'admin' : k && k === String(s['活動碼']).trim() ? 'staff' : '';
     if (!role) return out_({ ok: false, err: 'bad_code' });
+    const adminName = mgr ? mgr[0] : isMaster ? '總管理者' : '';
     const need = r => { if (r === 'admin' && role !== 'admin') throw new Error('admin_only'); };
     switch (p.a) {
-      case 'boot': return out_(Object.assign({ ok: true, role, sheets: readAwardSheets_(), grid: readGrid_() }, state_(s), statusAll_()));
+      case 'boot': return out_(Object.assign({ ok: true, role, adminName, sheets: readAwardSheets_(), grid: readGrid_() }, state_(s), statusAll_()));
       case 'poll': return out_(poll_(Number(p.v || 0), Number(p.sv || 0), s));
       case 'mark': return out_(mark_(p.ops || []));
       case 'map': return out_(mapImage_(s));
-      case 'admin': need('admin'); return out_(adminSave_(p.set || {}));
+      case 'admin': need('admin'); return out_(adminSave_(p.set || {}, adminName));
       case 'uploadMap': need('admin'); return out_(uploadMap_(p.mime, p.b64));
       case 'reset': need('admin'); return out_(reset_());
       default: return out_({ ok: false, err: 'bad_action' });
@@ -165,8 +174,9 @@ function mark_(ops) {
 }
 
 /* ---------------- 後台 ---------------- */
-function adminSave_(set) {
+function adminSave_(set, who) {
   const ss = SpreadsheetApp.getActive();
+  ss.toast('後台設定由「' + who + '」更新', '拉班助手', 5);
   if (set.current != null) writeSetting_('目前梯次', set.current);
   if (set.ahead != null) writeSetting_('提前梯數', Math.max(0, Math.min(20, Number(set.ahead) || 0)));
   if (set.mapType != null) writeSetting_('席位圖類型', set.mapType);
