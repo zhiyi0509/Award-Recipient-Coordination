@@ -664,9 +664,10 @@ function renderSeatAdmin() {
   ${isAuto() ? '' : `<div class="panel" style="background:var(--safbg);color:var(--saf)"><b>拉班人員的席位圖目前不是「自動配位」。</b> 這裡可以先排好；確認後按 <button class="btn pri" id="useauto">設為拉班人員的席位圖</button></div>`}
   <div class="sstats" id="seatstats"></div><div class="warnbox" id="seatwarn" hidden></div>
   ${hallPanel()}
+  ${stickerPanel()}
   <div class="tools"><button class="btn" id="smpa" ${I && I.fit ? '' : 'disabled'}>開啟列印頁（全部梯次，一梯一頁）</button><button class="btn" id="smp1">只印目前梯次</button><button class="btn" id="smcsv" ${I && I.fit ? '' : 'disabled'}>下載梯次席位表 CSV</button><button class="btn pri" id="smmerge" hidden>合併我的調整</button></div>`;
   $('#main').append(smHost);
-  seatStats(); bindHall();
+  seatStats(); bindHall(); bindSticker();
   const ua = $('#useauto'); if (ua) ua.onclick = () => adminSet({ mapType: AUTO }, '拉班人員的席位圖已改成自動配位');
   const title = () => '拉班席位圖';
   const openHtml = html => { const w = window.open(URL.createObjectURL(new Blob([html], { type: 'text/html' })), '_blank'); if (!w) toast('瀏覽器擋住了新分頁，請允許彈出視窗'); };
@@ -723,6 +724,73 @@ async function saveSeatMoves(m) {
     if (r.err === 'moves_conflict') { applyState(r); seatConflict = m; seatDraft = null; save('lb-seatdraft', null); seatMsg = '別的組長先儲存了，已載入最新版'; smSig = ''; ensureAuto(); SeatMap.setMoves(movesOf()); seatStats(); return; }
     throw new Error(r.err);
   } catch (e) { seatMsg = ''; SeatMap.setStatus('儲存失敗：' + (e.message === 'admin_only' ? '這組碼沒有後台權限' : '請確認網路後再按一次（調整仍暫存在這台裝置）')); }
+}
+
+/* ---------- 席位貼：每個席位一張，貼在椅背上；依座位排列，布置組照排貼 ---------- */
+const STK_DEF = { w: 90, h: 50, paper: 'A4', margin: 8, gap: 3, sort: 'loc', name: 2, loc: 1, band: 1, reserved: 1 };
+let stk = Object.assign({}, STK_DEF, load('lb-sticker') || {});
+const PAPERS = { A4: [210, 297], A3: [297, 420], B4: [257, 364], Letter: [216, 279] };
+function stickerPanel() {
+  const L = SeatMap.layout(), n = L.seats.length + (stk.reserved ? L.reserved.reduce((k, v) => k + v.to - v.from + 1, 0) : 0);
+  const pk = stkPack(n), sel = (id, opts) => `<select id="${id}">${opts.map(([v, t]) => `<option value="${v}" ${String(stk[id.slice(3)]) === String(v) ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+  return `<details class="panel" id="stkbox"><summary><b>席位貼</b>　<span class="muted">每個席位一張，印「前左 3排7號」，${n} 張・${pk ? pk.pages + ' 張 ' + esc(stk.paper) : '紙放不下'}</span></summary>
+    <p class="muted">貼在椅背上：大字是席位號碼，色帶是該席位的獎項，下面是座位與受獎人。依座位排列時，列印順序就是「前左第 1 排從左到右、第 2 排…」，布置組拿一疊照排貼。有手動調整的話請先儲存再印。</p>
+    <div class="row"><label>寬 <input id="stkw" type="number" min="30" max="300" value="${stk.w}" style="width:5em"> mm</label><label>高 <input id="stkh" type="number" min="20" max="300" value="${stk.h}" style="width:5em"> mm</label>
+      <label>紙張 ${sel('stkpaper', Object.keys(PAPERS).map(k => [k, k]))}</label><label>紙邊 <input id="stkmargin" type="number" min="0" max="30" value="${stk.margin}" style="width:4em"> mm</label><label>間距 <input id="stkgap" type="number" min="0" max="20" value="${stk.gap}" style="width:4em"> mm</label></div>
+    <div class="row" style="margin-top:8px"><label>順序 ${sel('stksort', [['loc', '依座位（布置路線）'], ['seat', '依席位號碼']])}</label><label>下方 ${sel('stkname', [[2, '分會＋姓名'], [1, '只有姓名'], [0, '不印']])}</label>
+      <label><input type="checkbox" id="stkloc" ${stk.loc ? 'checked' : ''}> 印座位（區排號）</label><label><input type="checkbox" id="stkband" ${stk.band ? 'checked' : ''}> 色帶印獎項名稱</label><label><input type="checkbox" id="stkreserved" ${stk.reserved ? 'checked' : ''}> 保留座也印（例如理監事）</label></div>
+    <div class="tools"><button class="btn pri" id="stkgo" ${L.fit ? '' : 'disabled'}>開啟席位貼列印頁</button></div></details>`;
+}
+function stkPack(n) {
+  const [a, b] = PAPERS[stk.paper] || PAPERS.A4, m = +stk.margin, g = +stk.gap, w = +stk.w, h = +stk.h;
+  let best = null;
+  for (const [pw, ph] of [[a, b], [b, a]]) {
+    const cols = Math.floor((pw - 2 * m + g) / (w + g)), rows = Math.floor((ph - 2 * m + g) / (h + g));
+    if (cols < 1 || rows < 1) continue;
+    const per = cols * rows, r = { pw, ph, cols, rows, per, pages: Math.ceil(Math.max(1, n) / per) };
+    if (!best || r.per > best.per) best = r;
+  }
+  return best;
+}
+function stickerHTML() {
+  const L = SeatMap.layout(), w = +stk.w, h = +stk.h;
+  let list = L.seats.map(x => ({ code: x.seat, p: x.p, loc: x.loc, name: x.name, unit: x.unit, color: AWARD_COLORS[x.seat[0]] || '#e5e5e5', label: (B[M.batchOf(x.seat)] || {}).title || '' }));
+  if (stk.reserved) L.reserved.forEach(v => { for (let c = v.from; c <= v.to; c++) { const p = { b: v.b, r: v.row, c }; list.push({ code: v.label, p, loc: `${L.blocks[v.b].name} ${v.row}排${c}號`, name: '', unit: '', color: '#cfd8dc', label: '保留座', res: true }); } });
+  const byLoc = (x, y) => x.p.b - y.p.b || x.p.r - y.p.r || x.p.c - y.p.c;
+  list.sort(stk.sort === 'seat' ? (x, y) => (x.res - y.res) || M.cmpCode(x.code, y.code) || byLoc(x, y) : byLoc);
+  const pk = stkPack(list.length); if (!pk) return null;
+  const fs = (t, max, width, k) => Math.max(2, Math.min(max, width / Math.max(1, [...t].length * k)));
+  const band = Math.max(4, h * (stk.band ? .18 : .06)), nameH = +stk.name ? h * .16 : 0, locH = stk.loc ? h * .17 : 0, codeH = h - band - nameH - locH - 2;
+  const one = x => { const nm = +stk.name === 2 ? [x.unit, x.name].filter(Boolean).join('　') : +stk.name === 1 ? x.name : '';
+    return `<div class="st" style="width:${w}mm;height:${h}mm"><div class="bd" style="height:${band}mm;background:${esc(x.color)};font-size:${fs(x.label, band * .6, w - 4, 1.05)}mm">${stk.band ? esc(x.label) : ''}</div>
+      <div class="cd" style="height:${codeH}mm;font-size:${fs(x.code, codeH * .9, w - 6, .62)}mm">${esc(x.code)}</div>
+      ${locH ? `<div class="lc" style="height:${locH}mm;font-size:${fs(x.loc, locH * .8, w - 4, 1.02)}mm">${esc(x.loc)}</div>` : ''}
+      ${nameH ? `<div class="nm" style="height:${nameH}mm;font-size:${fs(nm || '　', nameH * .72, w - 4, 1.02)}mm">${esc(nm)}</div>` : ''}</div>`; };
+  const gw = pk.cols * w + (pk.cols - 1) * stk.gap, gh = pk.rows * h + (pk.rows - 1) * stk.gap;
+  let pages = '';
+  for (let i = 0; i < list.length; i += pk.per) pages += `<section class="pg"><div class="gd" style="width:${gw}mm;grid-template-columns:repeat(${pk.cols},${w}mm);gap:${stk.gap}mm;margin:${(pk.ph - gh) / 2}mm auto 0">${list.slice(i, i + pk.per).map(one).join('')}</div></section>`;
+  return `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>席位貼 列印檔</title>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@500;700;900&display=swap" rel="stylesheet">
+<style>@page{size:${pk.pw}mm ${pk.ph}mm;margin:0}html,body{margin:0;background:#888;font-family:"Noto Sans TC","Microsoft JhengHei",sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.pg{width:${pk.pw}mm;height:${pk.ph}mm;background:#fff;margin:6mm auto;overflow:hidden;break-after:page}.gd{display:grid}
+.st{box-sizing:border-box;outline:.2mm dashed #999;outline-offset:-.1mm;display:flex;flex-direction:column;overflow:hidden;background:#fff;color:#111}
+.st>div{display:flex;align-items:center;justify-content:center;white-space:nowrap;overflow:hidden;flex:none;line-height:1}
+.bd{font-weight:700}.cd{font-weight:900;letter-spacing:-.01em}.lc{font-weight:900}.nm{font-weight:500}
+.tool{position:sticky;top:0;background:#1a1712;color:#fff;padding:10px 16px;font-size:15px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}.tool button{font:inherit;font-weight:700;background:#ffb547;border:0;border-radius:8px;padding:8px 16px;cursor:pointer}
+@media print{html,body{background:#fff}.tool{display:none}.pg{margin:0}}</style></head><body>
+<div class="tool"><button onclick="print()">列印／存成 PDF</button><span>共 ${list.length} 張席位貼、${Math.ceil(list.length / pk.per)} 張 ${esc(stk.paper)}（${pk.pw > pk.ph ? '橫向' : '直向'}，每張紙 ${pk.cols}×${pk.rows}）${stk.sort === 'loc' ? '・依座位排列' : ''}。列印時紙張選 ${esc(stk.paper)}、縮放 100%、邊界「無」、勾選「背景圖形」，沿虛線裁切。</span></div>${pages}</body></html>`;
+}
+function bindSticker() {
+  const box = $('#stkbox'); if (!box) return;
+  box.oninput = e => {
+    const id = e.target.id; if (!id || !id.startsWith('stk')) return;
+    const k = id.slice(3);
+    stk[k] = e.target.type === 'checkbox' ? (e.target.checked ? 1 : 0) : ['paper', 'sort'].includes(k) ? e.target.value : (+e.target.value || 0);
+    save('lb-sticker', stk);
+    const sm = box.querySelector('summary .muted'), L = SeatMap.layout(), n = L.seats.length + (stk.reserved ? L.reserved.reduce((a, v) => a + v.to - v.from + 1, 0) : 0), pk = stkPack(n);
+    if (sm) sm.textContent = `每個席位一張，印「前左 3排7號」，${n} 張・${pk ? pk.pages + ' 張 ' + stk.paper : '紙放不下'}`;
+  };
+  $('#stkgo').onclick = () => { const html = stickerHTML(); if (!html) return toast('席位貼比紙張大，請縮小尺寸或換大一點的紙'); const w = window.open(URL.createObjectURL(new Blob([html], { type: 'text/html' })), '_blank'); if (!w) toast('瀏覽器擋住了新分頁，請允許彈出視窗'); };
 }
 
 /* ---------- 資料待確認 ---------- */
