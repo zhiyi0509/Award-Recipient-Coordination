@@ -8,7 +8,7 @@
     if (opts.saved && opts.saved.S) Object.assign(S, opts.saved.S);
     const persist = () => opts.onChange && opts.onChange(Object.assign({}, db, { S }));
     if (db.grid === undefined) db.grid = sheets['席位圖'] || null;
-    const state = () => ({ sv: db.sv, grid: db.grid, settings: { current: S['目前梯次'], ahead: +S['提前梯數'], mapType: S['席位圖類型'], mapFile: S['席位圖檔案ID'], split: S['分工模式'] || '分工' }, staff: db.staff, zones: db.zones, points: db.points });
+    const state = () => ({ sv: db.sv, dv: db.dv || 0, grid: db.grid, settings: { current: S['目前梯次'], ahead: +S['提前梯數'], mapType: S['席位圖類型'], mapFile: S['席位圖檔案ID'], split: S['分工模式'] || '分工' }, staff: db.staff, zones: db.zones, points: db.points });
     const awardSheets = () => Object.fromEntries(Object.entries(sheets).filter(([n]) => n === '總表' || /^[A-Z]-/.test(n)));
     const op = r => ({ t: r[0], code: r[1], s: r[2], by: r[3], id: r[4] });
     return function handle(p) {
@@ -37,6 +37,7 @@
           if (x.current != null) S['目前梯次'] = x.current;
           if (x.ahead != null) S['提前梯數'] = String(x.ahead);
           if (x.mapType != null) S['席位圖類型'] = x.mapType;
+          if (x.data) db.dv = (db.dv || 0) + 1;
           if (x.split != null) S['分工模式'] = x.split === '同一畫面' ? '同一畫面' : '分工';
           ['staff', 'zones', 'points'].forEach(k => { if (x[k]) db[k] = x[k]; });
           db.sv++; persist(); return Object.assign({ ok: true }, state());

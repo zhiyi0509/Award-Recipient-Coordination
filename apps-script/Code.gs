@@ -141,6 +141,7 @@ function state_(s, svIn) {
   }
   return Object.assign({
     sv,
+    dv: Number(PropertiesService.getScriptProperties().getProperty('dv') || 0),   // 受獎資料版本：後台按「重新讀取試算表」就 +1，手機自動重抓
     settings: { current: s['目前梯次'] || '', ahead: Number(s['提前梯數'] || 3), mapType: s['席位圖類型'] || '無', mapFile: s['席位圖檔案ID'] || '', split: s['分工模式'] === '同一畫面' ? '同一畫面' : '分工' },
   }, heavy);
 }
@@ -224,6 +225,7 @@ function adminSave_(set, who) {
   if (set.ahead != null) writeSetting_('提前梯數', Math.max(0, Math.min(20, Number(set.ahead) || 0)));
   if (set.mapType != null) writeSetting_('席位圖類型', set.mapType);
   if (set.split != null) writeSetting_('分工模式', set.split === '同一畫面' ? '同一畫面' : '分工');
+  if (set.data) { bump_('dv'); ss.toast('受獎資料由「' + who + '」重新發布，所有手機會自動更新', '拉班夥伴', 5); }
   const replace = (name, head, rows) => {
     const sh = ss.getSheetByName(name); sh.clearContents(); sh.appendRow(head);
     if (rows.length) sh.getRange(2, 1, rows.length, head.length).setNumberFormat('@').setValues(rows);

@@ -53,7 +53,24 @@ function applyBoot(b) {
   D.batches.forEach(x => (B[x.id] = x));
   D.pairs.forEach(([x, y]) => { PAIR[x] = y; PAIR[y] = x; });
 }
-function applyState(r) { ['sv', 'settings', 'staff', 'zones', 'points', 'grid'].forEach(k => { if (r[k] !== undefined) boot[k] = r[k]; }); saveBoot(); }
+function applyState(r) {
+  // 受獎資料改版（後台按了「重新讀取試算表」）→ 背景重抓整份資料
+  if (r.dv !== undefined && (boot.dv === undefined ? r.dv > 0 : r.dv !== boot.dv)) setTimeout(reloadData, 50);
+  ['sv', 'settings', 'staff', 'zones', 'points', 'grid'].forEach(k => { if (r[k] !== undefined) boot[k] = r[k]; });
+  if (r.dv !== undefined && boot.dv === undefined) boot.dv = r.dv;
+  saveBoot();
+}
+let reloading = false;
+async function reloadData(quiet) {
+  if (reloading) return; reloading = true;
+  try {
+    const r = await call({ a: 'boot', k: cfg.key });
+    if (!r.ok) throw new Error(r.err);
+    serverOps = r.ops || []; ver = r.ver || 0; delete r.ops;
+    r.role = r.role || cfg.role; applyBoot(r); saveBoot(); save('lb-ops', serverOps); save('lb-ver', ver);
+    rebuildStatus(); render(); if (!quiet) toast(`拉班資料已更新（${D.batches.length} 梯、${D.awards.length} 人次）`);
+  } catch (e) { /* 下次同步再試 */ } finally { reloading = false; }
+}
 function saveBoot() { if (!save('lb-boot', boot)) { /* 太大存不下時至少保留設定 */ } }
 function rebuildStatus() {
   st = {};
@@ -616,8 +633,8 @@ function renderAdmin() {
   <div class="panel"><h3 style="margin-top:0">資料</h3>
     <p class="muted">給拉班人員的連結（他們看不到後台）：<br><b style="overflow-wrap:anywhere">${esc(staffLink())}</b></p>
     <p class="muted">組長的管理碼在試算表「_管理者」分頁，每人一組；刪掉那一列就停用。</p>
-    <p class="muted">受獎資料直接在 Google 試算表修改（例如補上 C 會務輔導有功獎），改完按「重新讀取試算表」，所有人的手機會在下次開啟時更新。</p>
-    <div class="tools"><button class="btn" id="rl">重新讀取試算表</button><button class="btn warnb" id="rs">清除所有勾選（演練後用）</button></div><p class="muted" id="rsmsg" role="status">${esc(resetMsg)}</p></div>
+    <p class="muted">受獎資料直接在 Google 試算表修改（例如補上 C 會務輔導有功獎），改完按「重新讀取試算表」：先在這裡核對，沒問題再按「發布給所有手機」，大家的手機幾秒內自動更新，已按的紀錄保留。</p>
+    <div class="tools"><button class="btn" id="rl">重新讀取試算表</button><button class="btn pri" id="pub">發布給所有手機</button><button class="btn warnb" id="rs">清除所有勾選（演練後用）</button></div><p class="muted" id="rsmsg" role="status">${esc(resetMsg)}</p></div>
   ${loadPanel()}`;
 
   // 先改畫面、再背景存到試算表（Apps Script 回應常要好幾秒，不讓組長乾等）
@@ -673,7 +690,8 @@ function renderAdmin() {
     markStep = 0; markP1 = null; markG = nextG || markG;
     post({ points: draft.points }, g + ' 已標好' + (nextG ? '，下一排：' + nextG : ''));
   };
-  $('#rl').onclick = () => start(true);
+  $('#rl').onclick = async () => { await reloadData(true); toast(`已讀取：${D.batches.length} 梯、${D.awards.length} 人次、${D.people.length} 位受獎人；待確認 ${D.issues.length} 項（看「資料核對」）`); };
+  $('#pub').onclick = () => post({ data: true }, '受獎資料已發布');
   bindLoad();
   $('#rs').onclick = async e => { const b = e.target; if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '確定清除？再按一次（紀錄會先備份）'; return; }
     b.disabled = true; b.textContent = '清除中…（約 5–15 秒）';
