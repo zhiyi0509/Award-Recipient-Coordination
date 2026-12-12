@@ -1,7 +1,0 @@
-# 受獎人個人資料不可進公開 repo
-*.xlsx
-*.xls
-data/
-*.json
-!package.json
-__pycache__/
