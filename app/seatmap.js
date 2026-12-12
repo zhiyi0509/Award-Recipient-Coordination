@@ -34,6 +34,7 @@ let O=null;          // init options
 let H=null,B=[],RES=[];  // hall, blocks, reserved lookup
 let seats=[],seatBy={},batches=[],base={},P={},occ={},stats={},lostMoves=0;
 let sel='',editing=false,drag=null,query='',readonly=false,MARKS=null,scrollHit=false;
+let zoom=1,userZoom=false,fitBatchNext=false;   // zoom：相對「整張圖剛好塞滿框寬」的倍數
 const picked=new Set(),undoStack=[];
 let el={};
 
@@ -140,7 +141,7 @@ function mapSVG(batch,q,ed){
       const f={want:'#ffb547',ok:'#7fd39b',miss:'#ff8a7f'}[m]||colorOf(s.seat);
       o+=`<rect class="st" data-s="${esc(s.seat)}" ${hit?'data-hit="1" ':''}x="${x-1}" y="${y-1}" width="${CW}" height="${CH}" rx="4" fill="${f}" stroke="${hit?'#1565c0':'#111'}" stroke-width="${hit?4:1.2}"/><text x="${x+CW/2-1}" y="${y+CH/2+3}" text-anchor="middle" font-size="8.5" font-weight="700" fill="#111" pointer-events="none">${esc(s.seat)}</text>`;return}
     if(batch&&!mk&&!hit){o+=`<rect class="st" data-s="${esc(s.seat)}" x="${x}" y="${y}" width="${CW-2}" height="${CH-2}" rx="3" fill="#eeebe6"/>`+(ed?`<text x="${x+CW/2-1}" y="${y+CH/2+3}" text-anchor="middle" font-size="8.5" fill="#8a8378" pointer-events="none">${esc(s.seat)}</text>`:'')+mv;return}
-    if(mk){const away=!mk[0].m.own;o+=`<rect class="st" data-s="${esc(s.seat)}" ${hit?'data-hit="1" ':''}x="${x-1}" y="${y-1}" width="${CW}" height="${CH}" rx="4" fill="${esc(colorOf(batch.key))}" stroke="${away?'#c62828':'#111'}" stroke-width="${away?3:1.5}"/><text x="${x+CW/2-1}" y="${y+CH/2+5}" text-anchor="middle" font-size="15" font-weight="900" fill="#111" pointer-events="none">${mk.map(k=>k.i).join('/')}</text>`+mv;return}
+    if(mk){const away=!mk[0].m.own;o+=`<rect class="st" data-s="${esc(s.seat)}" ${hit?'data-hit="1" ':''}x="${x-1}" y="${y-1}" width="${CW}" height="${CH}" rx="4" fill="${esc(colorOf(batch.key))}" stroke="${away?'#c62828':'#111'}" stroke-width="${away?3:1.5}"/><text x="${x+CW/2-1}" y="${y+CH/2+5}" text-anchor="middle" font-size="${mk.length>1?13:18}" font-weight="900" fill="#111" pointer-events="none">${mk.map(k=>k.i).join('/')}</text>`+mv;return}
     o+=`<rect class="st" data-s="${esc(s.seat)}" x="${x}" y="${y}" width="${CW-2}" height="${CH-2}" rx="3" fill="${esc(colorOf(s.seat))}" ${hit?'data-hit="1" stroke="#c62828" stroke-width="3"':''}/><text x="${x+CW/2-1}" y="${y+CH/2+3}" text-anchor="middle" font-size="8.5" fill="#222" pointer-events="none">${esc(s.seat)}</text>`+mv;
   });
   if(ed)picked.forEach(k=>{const p=P[k];if(!p)return;const b=B[p.b];o+=`<rect x="${bx(b)+(p.c-1)*CW-1}" y="${rowY(b,p.r)-1}" width="${CW}" height="${CH}" rx="4" fill="rgba(21,101,192,.18)" stroke="#1565c0" stroke-width="3" pointer-events="none"/>`});
@@ -155,7 +156,6 @@ const TPL=`
     <select data-a="sel" aria-label="選擇梯次" style="max-width:min(100%,420px)"></select>
     <button class="btn sm" data-a="next" aria-label="下一梯">▶</button>
     <button class="btn sm" data-a="all">全場總覽</button>
-    <button class="btn sm" data-a="zoom">原尺寸</button>
     <button class="btn sm" data-a="edit">✋ 調整席位</button>
   </div>
   <div class="smedit" data-a="editbar" hidden>
@@ -171,7 +171,17 @@ const TPL=`
   </div>
   <div class="smhead" data-a="head"></div>
 </div>
-<div class="smwrap" data-a="wrap"><svg data-a="svg"></svg></div>
+<div class="smview" data-a="view">
+  <div class="smfb"><button data-f="-1" aria-label="上一梯">◀</button><b data-a="fbl"></b><button data-f="1" aria-label="下一梯">▶</button></div>
+  <div class="smjump" data-a="jump"></div>
+  <div class="smwrap" data-a="wrap"><svg data-a="svg"></svg></div>
+  <div class="smzoom" role="group" aria-label="縮放">
+    <button data-z="in" aria-label="放大">＋</button><button data-z="out" aria-label="縮小">－</button>
+    <button data-z="fit" aria-label="整張圖" title="整張圖">⤢</button><button data-z="full" aria-label="全螢幕" title="全螢幕">⛶</button>
+    <span data-a="zl">100%</span>
+  </div>
+  <div class="smhint" data-a="hint">兩指開合或按 ＋－ 縮放・單指拖曳移動・點兩下放大</div>
+</div>
 <div class="smlegend" data-a="legend"></div>
 <div class="smlist" data-a="list"></div>`;
 
@@ -180,10 +190,10 @@ function init(opts){
   O.root.innerHTML=TPL;
   O.root.querySelectorAll('[data-a]').forEach(e=>el[e.dataset.a]=e);
   const a=el;
-  a.sel.onchange=()=>{sel=a.sel.value;render()};
+  a.sel.onchange=()=>{sel=a.sel.value;fitBatchNext=!!sel&&narrow();render()};
   a.prev.onclick=()=>step(-1);a.next.onclick=()=>step(1);
   a.all.onclick=()=>{sel='';render()};
-  a.zoom.onclick=()=>{const r=a.wrap.classList.toggle('real');a.zoom.textContent=r?'縮至全寬':'原尺寸'};
+  bindZoom();
   a.edit.onclick=()=>setEdit(!editing);a.done.onclick=()=>setEdit(false);
   a.undo.onclick=undo;a.clear.onclick=()=>{picked.clear();render()};
   a.swap.onclick=()=>{const [x,y]=[...picked];commit({[x]:P[y],[y]:P[x]})};
@@ -200,7 +210,7 @@ function init(opts){
     if(e.key==='ArrowRight')step(1);if(e.key==='ArrowLeft')step(-1);
   });
 }
-function step(d){const ks=['',...batches.map(b=>b.key)];let i=ks.indexOf(sel)+d;i=Math.max(0,Math.min(ks.length-1,i));sel=ks[i];render()}
+function step(d){const ks=['',...batches.map(b=>b.key)];let i=ks.indexOf(sel)+d;i=Math.max(0,Math.min(ks.length-1,i));sel=ks[i];fitBatchNext=!!sel&&narrow();render()}
 function setEdit(on){if(readonly)on=false;editing=on;if(!on)picked.clear();el.editbar.hidden=!on;el.edit.classList.toggle('pri',on);el.wrap.classList.toggle('editing',on);render()}
 function setStatus(t){if(el.status)el.status.textContent=t}
 
@@ -233,14 +243,17 @@ function render(){
   a.sel.innerHTML=`<option value="">全場總覽</option>`+batches.map(b=>`<option value="${esc(b.key)}">${esc(b.key)}梯　${esc(b.label).slice(0,24)}（${b.members.length}人）</option>`).join('');
   a.sel.value=sel;
   a.svg.setAttribute('viewBox',`0 0 ${W()} ${HH()}`);
-  a.svg.style.setProperty('--rw',Math.round(W()*1.2)+'px');
+  setW();
+  {const b=batches.find(x=>x.key===sel);a.fbl.textContent=b?`${b.key}梯 ${b.label}（${b.members.length}人）`:'全場總覽'}
+  a.jump.innerHTML=(batches.some(b=>b.key===sel)?'<button data-j="batch" class="on">本梯</button>':'')+'<button data-j="all">全場</button>'+B.map((b,i)=>`<button data-j="${i}">${esc(b.name)}</button>`).join('');
   a.svg.innerHTML=stats.fit?mapSVG(batch,query,editing):`<text x="20" y="40" font-size="16" fill="#a3261b">座位不足：需要 ${stats.people} 席，可用 ${stats.capacity} 席。請到後台增加區塊或排數。</text>`;
   a.head.innerHTML=head(batch);
   a.list.innerHTML=list(batch);
   const ls=[...new Set(seats.map(s=>s.seat[0]))].sort();
   a.legend.innerHTML=ls.map(l=>`<span><i style="background:${esc(colorOf(l))}"></i>${esc(l)}</span>`).join('')+`<span><i style="background:#fff;border:3px solid #c62828"></i>紅框＝坐在他獎席位</span><span><i style="background:#f59e0b;border-radius:50%"></i>已調整過的席位</span>`;
   a.edit.hidden=readonly;
-  if(scrollHit){scrollHit=false;const h=a.wrap.querySelector('[data-hit]');if(h)setTimeout(()=>h.scrollIntoView({block:'center',inline:'center'}),40)}
+  if(scrollHit){scrollHit=false;if(zoom<readZoom())setZoom(readZoom());const h=a.wrap.querySelector('[data-hit]');if(h)setTimeout(()=>centerOn(h),40)}
+  else if(fitBatchNext){fitBatchNext=false;setTimeout(fitBatch,30)}
   a.npick.textContent=picked.size;a.nmoved.textContent=Object.keys(moves()).length;
   a.swap.disabled=picked.size!==2;a.clear.disabled=!picked.size;a.undo.disabled=!undoStack.length;
   if(!a.status.textContent)setStatus(O.statusText?O.statusText():'');
@@ -320,7 +333,7 @@ function bindPointer(){
   }
   svg.addEventListener('pointerup',e=>end(e,false));
   svg.addEventListener('pointercancel',e=>end(e,true));
-  svg.addEventListener('click',e=>{if(editing)return;const s=seatBy[e.target.dataset?.s];if(s){query=query===s.name?'':s.name;render()}});
+  svg.addEventListener('click',e=>{if(editing||panMoved)return;const s=seatBy[e.target.dataset?.s];if(!s)return;if(O.onSeat)return O.onSeat(s.seat);query=query===s.name?'':s.name;render()});
   svg.addEventListener('mousemove',e=>{
     const tip=O.tip;if(!tip)return;if(drag){tip.hidden=true;return}
     const s=seatBy[e.target.dataset?.s];if(!s){tip.hidden=true;return}
@@ -328,6 +341,103 @@ function bindPointer(){
     tip.hidden=false;tip.style.left=Math.min(e.clientX+12,innerWidth-290)+'px';tip.style.top=(e.clientY+14)+'px';
   });
   svg.addEventListener('mouseleave',()=>{if(O.tip)O.tip.hidden=true});
+}
+
+/* ---------- 縮放與移動（像地圖 App） ----------
+ * 用原生捲動框＋改變圖的寬度：手機單指拖曳是瀏覽器原生的慣性捲動，最順；兩指開合、Ctrl＋滾輪、點兩下、＋－ 則以手指／游標為中心縮放。
+ * 手機與平板預設放大到「一個座位約 40px」，字看得清楚；選梯次時自動對準這一梯的人。 */
+let panMoved=false;
+const narrow=()=>(el.wrap&&el.wrap.clientWidth||innerWidth)<900;
+const fitW=()=>Math.max(200,el.wrap?el.wrap.clientWidth-2:800);
+const zoomFor=cellPx=>cellPx*W()/(CW*fitW());          // 讓一個座位寬 cellPx 像素需要的倍數
+const readZoom=()=>Math.max(1,zoomFor(narrow()?40:30));
+const maxZoom=()=>Math.max(2,zoomFor(96));
+function setW(){
+  if(!el.svg||!el.wrap)return;
+  if(!userZoom&&narrow())zoom=readZoom();
+  zoom=Math.max(1,Math.min(maxZoom(),zoom));
+  el.svg.style.width=Math.round(fitW()*zoom)+'px';
+  if(el.zl)el.zl.textContent=Math.round(zoom*100)+'%';
+}
+function setZoom(z,fx,fy){   // fx,fy：以框內這一點為中心
+  const w=el.wrap;if(!w)return;
+  const ow=el.svg.clientWidth||1,oh=el.svg.clientHeight||1;
+  if(fx==null){fx=w.clientWidth/2;fy=w.clientHeight/2}
+  const px=(w.scrollLeft+fx)/ow,py=(w.scrollTop+fy)/oh;
+  zoom=z;userZoom=true;setW();
+  w.scrollLeft=px*el.svg.clientWidth-fx;w.scrollTop=py*el.svg.clientHeight-fy;
+}
+function zoomToBox(x0,y0,x1,y1,pad){   // 單位：圖的座標
+  const w=el.wrap;if(!w)return;pad=pad??CW;
+  const bw=x1-x0+pad*2,bh=y1-y0+pad*2,vw=w.clientWidth,vh=w.clientHeight||vw*.6;
+  const s=Math.min(vw/bw,vh/bh);   // 每個圖單位幾 px
+  zoom=Math.max(1,Math.min(maxZoom(),s*W()/fitW()));userZoom=true;setW();
+  const k=el.svg.clientWidth/W();
+  w.scrollLeft=((x0+x1)/2)*k-vw/2;w.scrollTop=((y0+y1)/2)*k-vh/2;
+}
+function minCell(px){   // 縮太小字會看不到：至少放大到一個座位 px 像素，中心不變
+  const z=zoomFor(px);if(zoom>=z)return;const w=el.wrap;setZoom(z,w.clientWidth/2,w.clientHeight/2)}
+function centerOn(node){const w=el.wrap,r=node.getBoundingClientRect(),wr=w.getBoundingClientRect();w.scrollLeft+=r.left+r.width/2-(wr.left+wr.width/2);w.scrollTop+=r.top+r.height/2-(wr.top+wr.height/2)}
+function fitBatch(){
+  const b=batches.find(x=>x.key===sel);if(!b)return;
+  const ps=b.members.map(m=>P[m.seat]).filter(Boolean);if(!ps.length)return;
+  const xs=ps.map(p=>bx(B[p.b])+(p.c-1)*CW),ys=ps.map(p=>rowY(B[p.b],p.r));
+  zoomToBox(Math.min(...xs),Math.min(...ys),Math.max(...xs)+CW,Math.max(...ys)+CH,CW*1.5);
+  minCell(narrow()?22:14);
+}
+function fitMarks(){   // 手機打開席位圖：對準拉班範圍內要請出的人
+  const ks=Object.keys(MARKS||{}).filter(k=>P[k]);if(!ks.length)return;
+  const xs=ks.map(k=>bx(B[P[k].b])+(P[k].c-1)*CW),ys=ks.map(k=>rowY(B[P[k].b],P[k].r));
+  zoomToBox(Math.min(...xs),Math.min(...ys),Math.max(...xs)+CW,Math.max(...ys)+CH,CW*1.5);
+  minCell(32);
+}
+function bindZoom(){
+  const w=el.wrap,view=el.view;
+  view.querySelector('.smzoom').addEventListener('click',e=>{
+    const z=e.target.dataset.z;if(!z)return;
+    if(z==='in')setZoom(zoom*1.5);else if(z==='out')setZoom(zoom/1.5);
+    else if(z==='fit'){zoom=1;userZoom=true;setW();w.scrollLeft=0;w.scrollTop=0}
+    else if(z==='full'){const on=view.classList.toggle('full');document.body.classList.toggle('smfull',on);e.target.textContent=on?'✕':'⛶';e.target.setAttribute('aria-label',on?'結束全螢幕':'全螢幕');setTimeout(()=>{setW();if(sel)fitBatch()},30)}
+  });
+  view.querySelector('.smfb').addEventListener('click',e=>{const f=e.target.dataset.f;if(f)step(+f)});
+  el.jump.addEventListener('click',e=>{
+    const j=e.target.dataset.j;if(j==null)return;
+    if(j==='batch')return fitBatch();
+    if(j==='all'){zoom=1;userZoom=true;setW();w.scrollLeft=0;w.scrollTop=0;return}
+    const b=B[+j];if(b){zoomToBox(bx(b),by(b),bx(b)+b.cols*CW,rowY(b,b.rows)+CH,CW*.8);if(narrow())minCell(26)}
+  });
+  // Ctrl／⌘＋滾輪、觸控板開合：以游標為中心縮放（一般滾輪照常捲動，不卡住整頁）
+  w.addEventListener('wheel',e=>{if(!(e.ctrlKey||e.metaKey))return;e.preventDefault();const r=w.getBoundingClientRect();setZoom(zoom*Math.exp(-e.deltaY*0.0025),e.clientX-r.left,e.clientY-r.top)},{passive:false});
+  // 兩指開合
+  let pinch=null,lastTap=0,tapPt=null;
+  const mid=(t,r)=>({x:(t[0].clientX+t[1].clientX)/2-r.left,y:(t[0].clientY+t[1].clientY)/2-r.top}),dist=t=>Math.hypot(t[0].clientX-t[1].clientX,t[0].clientY-t[1].clientY);
+  w.addEventListener('touchstart',e=>{
+    if(e.touches.length===2){
+      if(drag){const d=drag;drag=null;d.layer?.remove();el.svg.classList.remove('drag');render()}   // 第二指放下：取消拖曳座位，改成縮放
+      const r=w.getBoundingClientRect();pinch={d:dist(e.touches),z:zoom,m:mid(e.touches,r)};e.preventDefault();
+    }
+  },{passive:false});
+  w.addEventListener('touchmove',e=>{
+    if(!pinch||e.touches.length!==2)return;e.preventDefault();
+    const r=w.getBoundingClientRect(),m=mid(e.touches,r);
+    setZoom(pinch.z*dist(e.touches)/pinch.d,m.x,m.y);
+    w.scrollLeft-=m.x-pinch.m.x;w.scrollTop-=m.y-pinch.m.y;pinch.m=m;   // 開合時兩指一起移動＝平移
+  },{passive:false});
+  w.addEventListener('touchend',e=>{
+    if(pinch&&e.touches.length<2){pinch=null;return}
+    if(e.touches.length||e.changedTouches.length!==1||editing)return;
+    const t=e.changedTouches[0],now=Date.now();
+    if(now-lastTap<300&&tapPt&&Math.hypot(t.clientX-tapPt.x,t.clientY-tapPt.y)<30){const r=w.getBoundingClientRect();setZoom(zoom*1.8,t.clientX-r.left,t.clientY-r.top);lastTap=0;e.preventDefault();return}
+    lastTap=now;tapPt={x:t.clientX,y:t.clientY};
+  });
+  // 電腦：點兩下放大、按住拖曳移動
+  el.svg.addEventListener('dblclick',e=>{if(editing)return;const r=w.getBoundingClientRect();setZoom(zoom*1.8,e.clientX-r.left,e.clientY-r.top)});
+  let pan=null;
+  w.addEventListener('pointerdown',e=>{if(editing||e.pointerType!=='mouse'||e.button!==0)return;pan={x:e.clientX,y:e.clientY,l:w.scrollLeft,t:w.scrollTop};panMoved=false});
+  addEventListener('pointermove',e=>{if(!pan)return;const dx=e.clientX-pan.x,dy=e.clientY-pan.y;if(!panMoved&&Math.hypot(dx,dy)<5)return;panMoved=true;w.classList.add('panning');w.scrollLeft=pan.l-dx;w.scrollTop=pan.t-dy});
+  addEventListener('pointerup',()=>{if(!pan)return;pan=null;w.classList.remove('panning');setTimeout(()=>{panMoved=false},0)});
+  if(window.ResizeObserver){let lw=0;new ResizeObserver(()=>{const cw=w.clientWidth;if(cw&&Math.abs(cw-lw)>4){lw=cw;setW()}}).observe(w)}
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&view.classList.contains('full'))view.querySelector('[data-z="full"]').click()});
 }
 
 /* ---------- 列印與匯出 ---------- */
@@ -361,7 +471,7 @@ window.SeatMap={exportData:()=>({fit:stats.fit,stats:{...stats},hall:H,blocks:B,
     batches:batches.map(b=>({key:b.key,label:b.label,summary:summarize(b.members.map(m=>m.seat)),members:b.members.map(m=>({...m,p:P[m.seat]}))}))}),
   init,update,render,setMoves,info,moves,printHTML,csv,setStatus,DEFAULT_HALL,normHall,hasSel:()=>!!sel,
   setQuery:(q,scroll)=>{if(q!==query||scroll){query=q;scrollHit=!!scroll&&!!q;render()}},
-  setMarks:m=>{MARKS=m;render()},setReadonly:on=>{readonly=!!on;if(readonly&&editing)setEdit(false);else render()},
+  setMarks:m=>{const first=!MARKS;MARKS=m;render();if(first&&m&&!sel&&!userZoom&&narrow())setTimeout(fitMarks,30)},setReadonly:on=>{readonly=!!on;if(readonly&&editing)setEdit(false);else render()},
   select:k=>{sel=batches.some(b=>b.key===k)?k:'';render()},isEditing:()=>editing||!!drag,
   loc:s=>stats.fit&&P[s]?locTxt(P[s]):'',selLabel:()=>{const b=batches.find(x=>x.key===sel);return b?b.key+'梯':''}};
 })();
