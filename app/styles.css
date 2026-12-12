@@ -166,3 +166,6 @@ table.hall td.nw{white-space:nowrap}
 .x2{border:0;background:none;color:var(--mute);font-size:17px;cursor:pointer;width:32px;height:34px}
 details.panel input:not([type=checkbox]){font:inherit;font-size:15px;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
 @media(max-width:600px){.smhead{grid-template-columns:1fr}}
+
+.hallimg{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:10px 0}
+.hallimg .muted{flex:1 1 260px;font-size:14px}

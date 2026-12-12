@@ -644,6 +644,9 @@ function hallPanel() {
   const blocks = h.blocks.map((b, i) => `<tr><td>${i + 1}</td><td><input data-hb="${i}" data-k="name" value="${esc(b.name)}"></td><td><input type="number" min="1" max="60" data-hb="${i}" data-k="rows" value="${b.rows}"></td><td><input type="number" min="1" max="60" data-hb="${i}" data-k="cols" value="${b.cols}"></td><td><input type="number" min="0" max="200" data-hb="${i}" data-k="x" value="${b.x}"></td><td><input type="number" min="0" max="200" data-hb="${i}" data-k="y" value="${b.y}"></td><td><input data-hb="${i}" data-k="table" value="${esc(b.table)}" placeholder="（無）"></td><td class="nw"><button class="x2" data-bu="${i}" aria-label="上移">↑</button><button class="x2" data-bd="${i}" aria-label="下移">↓</button><button class="x2" data-bx="${i}" aria-label="刪除">×</button></td></tr>`).join('');
   const res = h.reserved.map((v, i) => `<tr><td><select data-hr="${i}" data-k="b">${h.blocks.map((b, j) => `<option value="${j}" ${j === v.b ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></td><td><input type="number" min="1" data-hr="${i}" data-k="row" value="${v.row}"></td><td><input type="number" min="1" data-hr="${i}" data-k="from" value="${v.from}"></td><td><input type="number" min="1" data-hr="${i}" data-k="to" value="${v.to}"></td><td><input data-hr="${i}" data-k="label" value="${esc(v.label)}"></td><td><button class="x2" data-rx="${i}" aria-label="刪除">×</button></td></tr>`).join('');
   return `<details class="panel" id="hallbox" ${hallDraft || !S().hall ? 'open' : ''}><summary><b>會場設定</b>　<span class="muted">${h.blocks.length} 區・保留 ${h.reserved.reduce((n, v) => n + v.to - v.from + 1, 0)} 席${hallDraft ? '・<b style="color:var(--saf)">有變更尚未儲存</b>' : ''}</span></summary>
+    <div class="hallimg"><label class="btn pri" for="hallimg">📷 上傳會場圖，自動辨識</label><input type="file" id="hallimg" accept="image/*" hidden>
+      <span class="muted">Excel 畫的會場席位圖截圖或照片都可以：自動找出座位區、每區幾排幾位、桌子與框起來的保留座，填進下表給你核對。</span></div>
+    <div id="hallprev">${hallImgHtml()}</div>
     <p class="muted">一區一列，<b>由上往下就是入座順序</b>：席位依上台順序，先坐滿第一區再坐下一區。第 1 排靠舞台、1 號在最左邊。「左右／上下位置」只影響畫圖（以座位格計，前排上下＝0、後排約 14）。</p>
     <div class="hscroll"><table class="hall"><thead><tr><th>#</th><th>區名</th><th>排數</th><th>每排</th><th>左右</th><th>上下</th><th>前方桌子</th><th></th></tr></thead><tbody>${blocks}</tbody></table></div>
     <div class="tools"><button class="btn" id="hbadd">＋ 新增區塊</button></div>
@@ -656,6 +659,35 @@ function hallPanel() {
       <label>同一組代號 <input id="hgroups" value="${esc(h.groups)}" placeholder="JK,LMN" style="width:8em"></label></div>
     <p class="muted">「同一組」的代號當成同一個獎項一起排（交接的現任 J 與新任 K 交錯上台）。座位不夠時自動改成接著坐。不出席的獎不配座位。</p>
     <div class="tools"><button class="btn pri" id="hsave" ${hallDraft ? '' : 'disabled'}>儲存會場設定</button><button class="btn" id="hdef">套用預設會場（1740 席）</button><button class="btn" id="hcancel" ${hallDraft ? '' : 'hidden'}>放棄變更</button></div></details>`;
+}
+let hallImgMsg = '';
+function hallImgHtml() {
+  const src = load('lb-hallimg');
+  return (hallImgMsg ? `<p class="${/失敗|找不到/.test(hallImgMsg) ? 'warn' : 'muted'}" role="status">${esc(hallImgMsg)}</p>` : '') + (src && /^data:image\/jpeg;base64,/.test(src) ? `<details ${hallImgMsg ? 'open' : ''}><summary class="muted">上次上傳的會場圖（藍框＝辨識到的區塊與入座順序）</summary><div class="mapbox" style="max-height:none;margin-top:6px"><img src="${esc(src)}" alt="會場圖辨識結果" style="width:100%;display:block"></div></details>` : '');
+}
+async function readHallImage(file) {
+  if (!file) return;
+  if (!/^image\//.test(file.type)) { hallImgMsg = '辨識失敗：請上傳圖片（PNG、JPG）。PDF 請先截圖。'; return renderSeatAdmin(); }
+  if (!window.HallDetect) { hallImgMsg = '辨識元件尚未載入，請重新整理再試'; return renderSeatAdmin(); }
+  toast('辨識中…');
+  const url = URL.createObjectURL(file), img = new Image();
+  try { img.src = url; await img.decode(); } catch (e) { hallImgMsg = '辨識失敗：這個圖檔打不開'; URL.revokeObjectURL(url); return renderSeatAdmin(); }
+  let res;
+  try { res = HallDetect.analyse(img); } catch (e) { res = null; }
+  URL.revokeObjectURL(url);
+  if (!res || !res.blocks.length) { hallImgMsg = '找不到座位區塊：座位區請用淡色色塊（例如淡橘、淡藍）畫，背景留白，再試一次。'; return renderSeatAdmin(); }
+  const cur = SeatMap.normHall(hallDraft || hallOf());
+  hallDraft = SeatMap.normHall({ stage: cur.stage, newRow: cur.newRow, groups: cur.groups,
+    blocks: res.blocks.map(b => ({ name: b.name, rows: b.rows, cols: b.cols, x: b.x, y: b.y, table: b.table })), reserved: res.reserved });
+  try {
+    const ov = HallDetect.overlay(res), k = Math.min(1, 1400 / ov.width), c = document.createElement('canvas');
+    c.width = Math.round(ov.width * k); c.height = Math.round(ov.height * k); c.getContext('2d').drawImage(ov, 0, 0, c.width, c.height);
+    save('lb-hallimg', c.toDataURL('image/jpeg', 0.8));
+  } catch (e) {}
+  const seatsN = hallDraft.blocks.reduce((n, b) => n + b.rows * b.cols, 0), resN = hallDraft.reserved.reduce((n, v) => n + v.to - v.from + 1, 0);
+  hallImgMsg = `辨識到 ${hallDraft.blocks.length} 區、共 ${seatsN} 席${resN ? `，框起來的保留座 ${resN} 席（標示先填「保留」，請改成理監事等）` : ''}${res.gridOK ? '' : '；圖上看不到格線，排數與每排座位是估的，請特別核對'}。請對照下表與圖核對，桌子文字可補上（例如長條桌x5），沒問題再按「儲存會場設定」。`;
+  smSig = ''; renderSeatAdmin(); const hb = $('#hallbox'); if (hb) { hb.open = true; hb.scrollIntoView({ block: 'start' }); }
+  toast('辨識完成，請核對後儲存');
 }
 function renderSeatAdmin(hl) {
   const I = ensureAuto();
@@ -689,6 +721,7 @@ function renderSeatAdmin(hl) {
 }
 function bindHall() {
   const box = $('#hallbox'); if (!box) return;
+  const hi = $('#hallimg'); if (hi) hi.onchange = () => readHallImage(hi.files[0]);
   const h = () => (hallDraft = hallDraft || SeatMap.normHall(hallOf()));
   const changed = () => { hallDraft = SeatMap.normHall(hallDraft); smSig = ''; ensureAuto(); SeatMap.render(); seatStats(); const sv = $('#hsave'); if (sv) sv.disabled = false; const c = $('#hcancel'); if (c) c.hidden = false; };
   const redraw = () => { const open = box.open; box.outerHTML = hallPanel(); $('#hallbox').open = open || true; bindHall(); };
