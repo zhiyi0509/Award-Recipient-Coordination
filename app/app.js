@@ -689,13 +689,14 @@ function renderAdmin() {
     showRs(); toast('已清除'); sync(); };
 }
 /* ---------- 壓力測試：從這台電腦模擬 N 支手機，用真正的後端跑一段時間 ---------- */
-const lt = { n: 30, sec: 60, marks: true, run: false, stop: false, t0: 0, lat: [], ok: 0, bad: 0, errs: {}, marked: 0 };
+const lt = { n: 30, sec: 60, marks: true, heavy: false, run: false, stop: false, t0: 0, lat: [], latM: [], ok: 0, bad: 0, errs: {}, marked: 0 };
 function loadPanel() {
   return `<div class="panel"><h3 style="margin-top:0">壓力測試（演練時用）</h3>
-    <p class="muted">從這台電腦模擬多支手機同時使用：每支每 3.5～5 秒同步一次，並隨機按「已到授獎區」再取消，用的是真正的試算表後端。<b>典禮進行中不要按。</b></p>
+    <p class="muted">從這台電腦模擬多支手機同時使用：每支每 3.5～5 秒同步一次，並隨機按「已到授獎區」再取消，用的是真正的試算表後端。<b>典禮進行中不要按。</b><br>「接近實際」：每人約 1 分鐘按一次（30 人約每 2 秒有人按）；「加重」：每人約 20 秒按一次，是實際的 3 倍。</p>
     <div class="row"><label>模擬 <input id="ltn" type="number" min="1" max="60" value="${lt.n}" style="width:5em"> 支手機</label>
       <label>跑 <input id="lts" type="number" min="20" max="300" value="${lt.sec}" style="width:5em"> 秒</label>
-      <label><input id="ltm" type="checkbox" ${lt.marks ? 'checked' : ''}> 也按按鈕（測完要清除）</label></div>
+      <label><input id="ltm" type="checkbox" ${lt.marks ? 'checked' : ''}> 也按按鈕（測完要清除）</label>
+      <select id="lth"><option value="0" ${lt.heavy ? '' : 'selected'}>接近實際</option><option value="1" ${lt.heavy ? 'selected' : ''}>加重</option></select></div>
     <div class="tools"><button class="btn pri" id="ltgo" ${lt.run ? 'hidden' : ''}>開始測試</button><button class="btn" id="ltstop" ${lt.run ? '' : 'hidden'}>停止</button></div>
     <div id="ltbox">${loadReport()}</div></div>`;
 }
@@ -703,14 +704,17 @@ function pct(a, q) { if (!a.length) return 0; const s = a.slice().sort((x, y) =>
 function loadReport() {
   if (!lt.t0) return '';
   const n = lt.ok + lt.bad, el = ((lt.run ? Date.now() : lt.t1) - lt.t0) / 1000, okr = n ? lt.ok / n * 100 : 0;
-  const p50 = pct(lt.lat, .5), p95 = pct(lt.lat, .95), mx = lt.lat.length ? Math.max(...lt.lat) : 0;
+  const all = lt.lat.concat(lt.latM), p50 = pct(lt.lat, .5), p95 = pct(lt.lat, .95), m95 = pct(lt.latM, .95), mx = all.length ? Math.max(...all) : 0;
   const errs = Object.entries(lt.errs).map(([k, v]) => `${esc(k)} ×${v}`).join('、');
-  const good = okr >= 99 && p95 < 3000, fair = okr >= 95 && p95 < 6000;
+  // 判斷標準：同步要穩（別人的更新幾秒內看到）；按按鈕在自己手機上是立即的，背景送出慢一點可以接受
+  const good = okr >= 99 && p95 < 4000 && (!lt.latM.length || m95 < 8000), fair = okr >= 97 && p95 < 8000;
   const verdict = lt.run ? `測試中… ${Math.round(el)} / ${lt.sec} 秒` :
-    good ? `✓ ${lt.n} 支手機同時使用沒問題。` : fair ? `△ 撐得住，但偶爾會慢。手機會自動重試，按下的按鈕不會遺失；可以截圖給開發者看。` : `✗ 後端太忙。請截圖給開發者看。`;
+    good ? `✓ ${lt.n} 支手機同時使用沒問題。` : fair ? `△ 撐得住，但偶爾會慢：別人的更新可能要多等幾秒才看到。按下的按鈕不會遺失。請截圖給開發者看。` : `✗ 後端太忙或常失敗。請截圖給開發者看。`;
   return `<p><b class="${lt.run ? '' : good ? '' : 'warn'}">${verdict}</b></p>
     <ul><li>請求 ${n} 次（每秒 ${el ? (n / el).toFixed(1) : 0} 次）、成功率 <b>${okr.toFixed(1)}%</b></li>
-    <li>回應時間：一般 ${(p50 / 1000).toFixed(1)} 秒、最慢的 5% ${(p95 / 1000).toFixed(1)} 秒、最慢 ${(mx / 1000).toFixed(1)} 秒</li>
+    <li>同步（看別人的更新）：一般 ${(p50 / 1000).toFixed(1)} 秒、最慢的 5% ${(p95 / 1000).toFixed(1)} 秒</li>
+    ${lt.latM.length ? `<li>按按鈕送出（自己手機上是立即變色，這是背景送到試算表的時間）：一般 ${(pct(lt.latM, .5) / 1000).toFixed(1)} 秒、最慢的 5% ${(m95 / 1000).toFixed(1)} 秒</li>` : ''}
+    <li>全部請求中最慢 ${(mx / 1000).toFixed(1)} 秒</li>
     ${lt.marks ? `<li>模擬按鈕 ${lt.marked} 次${lt.run ? '' : '。測完請按上面的「清除所有勾選」'}</li>` : ''}
     ${errs ? `<li class="warn">錯誤：${errs}</li>` : ''}</ul>`;
 }
@@ -720,11 +724,12 @@ function bindLoad() {
   $('#ltn').onchange = e => (lt.n = Math.max(1, Math.min(60, +e.target.value || 30)));
   $('#lts').onchange = e => (lt.sec = Math.max(20, Math.min(300, +e.target.value || 60)));
   $('#ltm').onchange = e => (lt.marks = e.target.checked);
+  $('#lth').onchange = e => (lt.heavy = e.target.value === '1');
   $('#ltstop').onclick = () => (lt.stop = true);
   go.onclick = () => runLoad();
 }
 async function runLoad() {
-  Object.assign(lt, { run: true, stop: false, t0: Date.now(), t1: 0, lat: [], ok: 0, bad: 0, errs: {}, marked: 0 });
+  Object.assign(lt, { run: true, stop: false, t0: Date.now(), t1: 0, lat: [], latM: [], ok: 0, bad: 0, errs: {}, marked: 0 });
   render();
   const end = lt.t0 + lt.sec * 1000, codes = windowBatches().flatMap(b => BY[b.id].map(a => a.code));
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -733,7 +738,7 @@ async function runLoad() {
     await sleep(Math.random() * 4000);
     while (Date.now() < end && !lt.stop) {
       let ops = [];
-      if (lt.marks && codes.length && Math.random() < 0.2) {   // 每支手機大約每 20 秒按一次
+      if (lt.marks && codes.length && Math.random() < (lt.heavy ? 0.2 : 0.07)) {   // 每支手機約每 60 秒（加重：20 秒）按一次
         if (mine) { ops = [{ id: uid(), code: mine, s: '', by: '壓力測試' + (i + 1), t: new Date().toISOString() }]; mine = ''; }
         else { mine = codes[Math.floor(Math.random() * codes.length)]; ops = [{ id: uid(), code: mine, s: 'out', by: '壓力測試' + (i + 1), t: new Date().toISOString() }]; }
       }
@@ -742,7 +747,7 @@ async function runLoad() {
         const r = ops.length ? await call({ a: 'poll', k: cfg.key, v, sv, ops }, true) : await call({ a: 'poll', k: cfg.key, v, sv });
         if (!r.ok) throw new Error(r.err || '失敗');
         if (ops.length && !r.marked) { const m = await call({ a: 'mark', k: cfg.key, ops }, true); if (!m.ok) throw new Error(m.err); }
-        lt.lat.push(performance.now() - t); lt.ok++; lt.marked += ops.length; v = r.ver; if (r.sv) sv = r.sv;
+        (ops.length ? lt.latM : lt.lat).push(performance.now() - t); lt.ok++; lt.marked += ops.length; v = r.ver; if (r.sv) sv = r.sv;
       } catch (e) {
         lt.bad++; const k = /Failed to fetch|NetworkError|Load failed/i.test(e.message) ? '連線失敗或被擋（可能是同時太多）' : String(e.message).slice(0, 60); lt.errs[k] = (lt.errs[k] || 0) + 1;
       }
