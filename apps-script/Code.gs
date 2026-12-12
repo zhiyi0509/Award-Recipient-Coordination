@@ -7,7 +7,8 @@
  *
  * 試算表分頁：
  *   總表、A-…、B-…（原本的拉班表，照舊維護）
- *   _設定        活動碼、管理碼、目前梯次、提前梯數、席位圖類型、席位圖檔案ID、分工模式（分工／同一畫面）
+ *   _設定        活動碼、管理碼、目前梯次、提前梯數、席位圖類型、席位圖檔案ID、分工模式（分工／同一畫面）、
+ *                會場設定（自動配位的區塊與保留座 JSON）、席位調整（手動調整 JSON）、席位調整版本
  *   _管理者      姓名 | 管理碼            （組長／管理者，每人一組碼；刪掉那列就停用）
  *   _工作人員    姓名 | 方式(梯次/區域) | 範圍(逗號分隔)
  *   _區域        區域名稱 | 席位群組(逗號分隔，例如 B-1,B-2)
@@ -143,7 +144,8 @@ function state_(s, svIn) {
   return Object.assign({
     sv,
     dv: Number(PropertiesService.getScriptProperties().getProperty('dv') || 0),   // 受獎資料版本：後台按「重新讀取試算表」就 +1，手機自動重抓
-    settings: { current: s['目前梯次'] || '', ahead: Number(s['提前梯數'] || 3), mapType: s['席位圖類型'] || '無', mapFile: s['席位圖檔案ID'] || '', split: s['分工模式'] === '同一畫面' ? '同一畫面' : '分工' },
+    settings: { current: s['目前梯次'] || '', ahead: Number(s['提前梯數'] || 3), mapType: s['席位圖類型'] || '無', mapFile: s['席位圖檔案ID'] || '', split: s['分工模式'] === '同一畫面' ? '同一畫面' : '分工',
+      hall: s['會場設定'] || '', moves: s['席位調整'] || '', movesRev: Number(s['席位調整版本'] || 0) },
   }, heavy);
 }
 function bump_(key) {
@@ -221,6 +223,20 @@ function mark_(ops) {
 /* ---------------- 後台 ---------------- */
 function adminSave_(set, who) {
   const ss = SpreadsheetApp.getActive();
+  if (set.moves != null) {
+    // 自動配位的手動調整：用版本號擋住「兩位組長同時調整、後存的蓋掉先存的」
+    const lock = LockService.getScriptLock(); lock.waitLock(20000);
+    try {
+      const cur = Number(readSettings_()['席位調整版本'] || 0);
+      if (Number(set.movesRev || 0) !== cur) return Object.assign({ ok: false, err: 'moves_conflict' }, state_(readSettings_()));
+      let mv = {}; try { mv = JSON.parse(String(set.moves || '{}')); } catch (e) { throw new Error('bad_moves'); }
+      const clean = {};
+      Object.keys(mv || {}).forEach(k => { const v = mv[k]; if (/^[A-Z]-\d+-\d+$/.test(k) && v) clean[k] = { b: Math.max(0, v.b | 0), r: Math.max(1, v.r | 0), c: Math.max(1, v.c | 0) }; });
+      writeSetting_('席位調整', JSON.stringify(clean));
+      writeSetting_('席位調整版本', cur + 1);
+    } finally { lock.releaseLock(); }
+  }
+  if (set.hall != null) { try { JSON.parse(String(set.hall)); } catch (e) { throw new Error('bad_hall'); } writeSetting_('會場設定', String(set.hall)); }
   ss.toast('後台設定由「' + who + '」更新', '拉班夥伴', 5);
   if (set.current != null) writeSetting_('目前梯次', set.current);
   if (set.ahead != null) writeSetting_('提前梯數', Math.max(0, Math.min(20, Number(set.ahead) || 0)));

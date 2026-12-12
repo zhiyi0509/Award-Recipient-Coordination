@@ -115,3 +115,54 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 .qrc b{display:block;font-size:18px;font-variant-numeric:tabular-nums}
 .qrc span{font-size:14px}
 @media print{header,.tools,main>p,main>h2{display:none!important}main{padding:0}.qrs{grid-template-columns:repeat(4,1fr);gap:4mm}.qrc{border:1px dashed #999}}
+/* 自動配位席位圖 */
+body.wide .wrap{max-width:1320px}
+.seat .loc{display:block;font-weight:900;font-size:14px;margin-top:2px;white-space:nowrap}
+.smhost{margin-top:6px}
+.smbar{background:var(--bg);padding-block:8px;border-bottom:1px solid var(--line)}
+.smbar .row{gap:6px}
+.smbar select{font:inherit;font-size:15px;padding:7px 10px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);min-height:42px}
+.btn.sm{min-height:38px;padding:6px 12px;font-size:14px}
+.btn:disabled{opacity:.45;cursor:default}
+.smedit{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;margin-top:8px;padding:8px 12px;border-radius:12px;background:var(--safbg);border:1px solid var(--saf)}
+.smmsg{font-size:13px;flex:1 1 320px}
+.smpick{color:#1565c0}
+.smhead{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 16px;align-items:baseline;margin-top:8px}
+.smbig{font-size:clamp(28px,4.4vw,46px);font-weight:900;line-height:1;white-space:nowrap}
+.smlbl{font-size:16px;font-weight:700}
+.smsum{grid-column:1/-1;color:var(--mute);font-size:14px}
+.smaway{color:var(--bad)}
+.smwrap{overflow:auto;border:1px solid var(--line);border-radius:12px;background:#fff;margin-top:10px;max-height:74svh}
+.smwrap svg{display:block;width:100%;height:auto;user-select:none;-webkit-user-select:none}
+.smwrap.real svg{width:1900px;max-width:none}
+.smwrap.editing svg{touch-action:none}
+.smwrap.editing .st{cursor:grab}
+.smwrap.editing .rl,.smwrap.editing .bt{cursor:pointer}
+.smwrap svg.drag,.smwrap svg.drag .st{cursor:grabbing}
+.smwrap svg text{font-family:"Noto Sans TC",sans-serif}
+.smlegend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--mute);margin-top:8px}
+.smlegend i{display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:-2px;margin-right:4px}
+.smlist{columns:2 320px;column-gap:24px;margin-top:12px}
+.smrow{display:grid;grid-template-columns:2.2em minmax(0,1fr) auto;gap:10px;align-items:center;padding:7px 4px;border-bottom:1px solid var(--line);break-inside:avoid;cursor:pointer}
+.smn{font-weight:900;font-size:19px;text-align:center;border-radius:6px;color:#111;line-height:1.5}
+.smnm{font-weight:700}
+.smun{color:var(--mute);font-size:13px}
+.smloc{font-weight:700;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+.smloc small{display:block;font-weight:400;color:var(--mute);font-size:12px}
+.smrow.away .smloc{color:var(--bad)}
+#smtip{position:fixed;z-index:30;max-width:280px;background:var(--ink);color:var(--bg);padding:8px 10px;border-radius:8px;font-size:13px;pointer-events:none}
+.sstats{display:flex;flex-wrap:wrap;gap:6px 26px;margin:6px 0 10px}
+.sstats b{display:block;font-size:22px;font-weight:900;line-height:1.2;white-space:nowrap}
+.sstats span{color:var(--mute);font-size:13px}
+.warnbox{background:var(--badbg);color:var(--bad);border-radius:12px;padding:10px 14px;font-size:14px;margin:8px 0}
+details.panel summary{cursor:pointer;list-style-position:inside}
+details.panel h4{margin:14px 0 4px;font-size:15px}
+.hscroll{overflow-x:auto}
+table.hall{border-collapse:collapse;width:100%}
+table.hall th{font-size:13px;font-weight:500;color:var(--mute);text-align:left;padding:3px}
+table.hall td{padding:3px}
+table.hall input,table.hall select{width:100%;min-width:3.5em;font:inherit;font-size:15px;padding:6px 7px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+table.hall td.nw{white-space:nowrap}
+.x2{border:0;background:none;color:var(--mute);font-size:17px;cursor:pointer;width:32px;height:34px}
+details.panel input:not([type=checkbox]){font:inherit;font-size:15px;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+@media(max-width:600px){.smhead{grid-template-columns:1fr}}
