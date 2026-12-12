@@ -9,7 +9,7 @@
     if (db.sheets) sheets = Object.assign({}, sheets, db.sheets);   // 示範模式上傳過的受獎資料
     const persist = () => opts.onChange && opts.onChange(Object.assign({}, db, { S }));
     if (db.grid === undefined) db.grid = sheets['席位圖'] || null;
-    const state = () => ({ sv: db.sv, dv: db.dv || 0, grid: db.grid, settings: { current: S['目前梯次'], ahead: +S['提前梯數'], mapType: S['席位圖類型'], mapFile: S['席位圖檔案ID'], split: S['分工模式'] || '分工', hall: S['會場設定'] || '', moves: S['席位調整'] || '', movesRev: +(S['席位調整版本'] || 0) }, staff: db.staff, zones: db.zones, points: db.points });
+    const state = () => ({ sv: db.sv, dv: db.dv || 0, grid: db.grid, settings: { current: S['目前梯次'], ahead: +S['提前梯數'], mapType: S['席位圖類型'], mapFile: S['席位圖檔案ID'], split: S['分工模式'] || '分工', hall: S['會場設定'] || '', moves: S['席位調整'] || '', movesRev: +(S['席位調整版本'] || 0), pubHall: S['發佈會場設定'] || '', pubMoves: S['發佈席位調整'] || '', pubAt: S['發佈時間'] || '', pubBy: S['發佈人'] || '' }, staff: db.staff, zones: db.zones, points: db.points });
     const awardSheets = () => Object.fromEntries(Object.entries(sheets).filter(([n]) => n === '總表' || /^[A-Z]-/.test(n)));
     const op = r => ({ t: r[0], code: r[1], s: r[2], by: r[3], id: r[4] });
     return function handle(p) {
@@ -40,6 +40,7 @@
             S['席位調整'] = String(x.moves); S['席位調整版本'] = String(+(S['席位調整版本'] || 0) + 1);
           }
           if (x.hall != null) S['會場設定'] = String(x.hall);
+          if (x.publish) { S['發佈會場設定'] = S['會場設定'] || ''; S['發佈席位調整'] = S['席位調整'] || ''; S['發佈時間'] = new Date().toISOString(); S['發佈人'] = adminName; S['席位圖類型'] = '自動配位'; }
           if (x.current != null) S['目前梯次'] = x.current;
           if (x.ahead != null) S['提前梯數'] = String(x.ahead);
           if (x.mapType != null) S['席位圖類型'] = x.mapType;

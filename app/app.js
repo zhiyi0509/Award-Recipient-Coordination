@@ -54,6 +54,8 @@ function applyBoot(b) {
   D.pairs.forEach(([x, y]) => { PAIR[x] = y; PAIR[y] = x; });
 }
 function applyState(r) {
+  const oldPub = boot.settings && boot.settings.pubAt;
+  if (MODE === 'staff' && r.settings && r.settings.pubAt && oldPub && r.settings.pubAt !== oldPub) setTimeout(() => toast('席位圖已更新為最新版（' + hhmm(r.settings.pubAt) + ' 發佈）'), 300);
   // 受獎資料改版（後台按了「重新讀取試算表」）→ 背景重抓整份資料
   if (r.dv !== undefined && (boot.dv === undefined ? r.dv > 0 : r.dv !== boot.dv)) setTimeout(reloadData, 50);
   ['sv', 'settings', 'staff', 'zones', 'points', 'grid'].forEach(k => { if (r[k] !== undefined) boot[k] = r[k]; });
@@ -582,8 +584,11 @@ const isAuto = () => S().mapType === AUTO;
 const AWARD_COLORS = { A: '#F7C6D9', B: '#FFDF80', C: '#E9D3B5', D: '#BFE0F5', E: '#DACDF3', F: '#CDE8C4', G: '#FFD2AE', H: '#E2E8A2', I: '#B5EADA', J: '#A9CDF2', K: '#C8EFF5', L: '#C7B6EC', M: '#F0C8F2', N: '#F8B9AA' };
 let smHost = null, smD = null, smSig = '', smLocal = 0, seatMsg = '', seatDraft = load('lb-seatdraft'), seatConflict = null, hallDraft = null;
 const jparse = (v, d) => { try { const o = JSON.parse(v); return o == null ? d : o; } catch (e) { return d; } };
-const hallOf = () => jparse(S().hall || 'null', null);
-const movesOf = () => jparse(S().moves || '{}', {});
+// 拉班夥伴只看「已發佈」的版本；後台編輯的是工作版本，按「發佈給拉班夥伴」才會換。從沒發佈過時沿用工作版本。
+const usePub = () => !isAdmin() && !!S().pubAt;
+const hallOf = () => jparse((usePub() ? S().pubHall : S().hall) || 'null', null);
+const movesOf = () => jparse((usePub() ? S().pubMoves : S().moves) || '{}', {});
+const seatUnpublished = () => !!hallDraft || !!myDraft() || !S().pubAt || (S().hall || '') !== (S().pubHall || '') || (S().moves || '') !== (S().pubMoves || '') || !isAuto();
 const myDraft = () => (isAdmin() && seatDraft && seatDraft.rev === Number(S().movesRev || 0) ? seatDraft.moves : null);
 function seatStatusText() {
   if (seatMsg) return seatMsg;
@@ -626,6 +631,7 @@ function renderAutoMap(hl, tg, head) {
 }
 function seatStats() {
   const box = $('#seatstats'); if (!box || !D) return;
+  const pb = $('#pubbar'); if (pb && !$('#pubseat')?.dataset.sure) { pb.outerHTML = pubPanel(); bindPub(); }
   const I = ensureAuto(); if (!I) return;
   const away = D.people.reduce((n, p) => n + Math.max(0, p.codes.filter(c => !A[c].absent).length - 1), 0);
   box.innerHTML = [[I.people + ' 席', '要配座位的受獎人'], [`${I.capacity} 席・空 ${Math.max(0, I.capacity - I.people)}`, '會場可用座位'], [I.batches + ' 梯', '梯次'], [away + ' 人次', '坐在別的獎的席位'], [I.moved + ' 席', '手動調整' + (myDraft() ? '（未儲存）' : '')]]
@@ -689,17 +695,40 @@ async function readHallImage(file) {
   smSig = ''; renderSeatAdmin(); const hb = $('#hallbox'); if (hb) { hb.open = true; hb.scrollIntoView({ block: 'start' }); }
   toast('辨識完成，請核對後儲存');
 }
+function pubPanel() {
+  const un = seatUnpublished();
+  const when = S().pubAt ? `${new Date(S().pubAt).getMonth() + 1}/${new Date(S().pubAt).getDate()} ${hhmm(S().pubAt)}・${esc(S().pubBy || '')}` : '';
+  const why = [hallDraft ? '會場設定未儲存' : '', myDraft() ? '席位調整未儲存' : '', !isAuto() ? '拉班夥伴目前不是看自動配位' : ''].filter(Boolean).join('、');
+  return `<div class="panel pubbar ${un ? 'un' : ''}" id="pubbar"><div><b>拉班夥伴的席位圖</b>：${S().pubAt ? `${when} 發佈的版本` : '尚未發佈'}${un ? `<br><span class="pubwarn">這裡有變更還沒發佈${why ? '（' + esc(why) + '，發佈時會一起儲存）' : ''}，拉班夥伴看到的還是舊的。</span>` : '<br><span class="muted">和這裡一致。</span>'}</div>
+    <button class="btn pri" id="pubseat" ${un ? '' : 'disabled'}>發佈給拉班夥伴</button></div>`;
+}
+function bindPub() {
+  const b = $('#pubseat'); if (!b) return;
+  b.onclick = async () => {
+    if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '確定發佈？再按一次'; setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = '發佈給拉班夥伴'; } }, 4000); return; }
+    b.disabled = true; b.textContent = '發佈中…';
+    const set = { publish: true };
+    if (hallDraft) set.hall = JSON.stringify(SeatMap.normHall(hallDraft));
+    const d = myDraft(); if (d) { set.moves = JSON.stringify(d); set.movesRev = Number(S().movesRev || 0); }
+    try {
+      const r = await call({ a: 'admin', k: cfg.key, set }, true);
+      if (r.ok) { applyState(r); hallDraft = null; seatDraft = null; save('lb-seatdraft', null); seatConflict = null; seatMsg = ''; smSig = ''; toast('已發佈・拉班夥伴的席位圖幾秒內更新'); return render(); }
+      if (r.err === 'moves_conflict') { applyState(r); seatConflict = d; seatDraft = null; save('lb-seatdraft', null); seatMsg = '別的組長先儲存了調整，已載入最新版'; smSig = ''; toast('沒有發佈：別的組長剛儲存了調整，請先「合併我的調整」'); return render(); }
+      throw new Error(r.err);
+    } catch (e) { toast('發佈失敗：' + (e.message === 'bad_action' || e.message === 'admin_only' ? '請確認 Apps Script 已部署新版本、這組碼有後台權限' : '請確認網路後再按一次')); b.disabled = false; b.textContent = '發佈給拉班夥伴'; delete b.dataset.sure; }
+  };
+}
 function renderSeatAdmin(hl) {
   const I = ensureAuto();
   SeatMap.setReadonly(false); SeatMap.setMarks(null); SeatMap.setQuery('');
   $('#main').innerHTML = `<h2>席位圖 <span class="muted" style="font-size:16px;font-weight:500">自動配位</span></h2>
-  ${isAuto() ? '' : `<div class="panel" style="background:var(--safbg);color:var(--saf)"><b>拉班人員的席位圖目前不是「自動配位」。</b> 這裡可以先排好；確認後按 <button class="btn pri" id="useauto">設為拉班人員的席位圖</button></div>`}
+  ${pubPanel()}
   <div class="sstats" id="seatstats"></div><div class="warnbox" id="seatwarn" hidden></div>
   ${hallPanel()}
   <div class="tools"><button class="btn" id="smpa" ${I && I.fit ? '' : 'disabled'}>開啟列印頁（全部梯次，一梯一頁）</button><button class="btn" id="smp1">只印目前梯次</button><button class="btn pri" id="smxlsx" ${I && I.fit ? '' : 'disabled'}>下載席位圖 Excel</button><button class="btn" id="smcsv" ${I && I.fit ? '' : 'disabled'}>下載梯次席位表 CSV</button><button class="btn pri" id="smmerge" hidden>合併我的調整</button></div>`;
   $('#main').append(smHost);
   seatStats(); bindHall();
-  const ua = $('#useauto'); if (ua) ua.onclick = () => adminSet({ mapType: AUTO }, '拉班人員的席位圖已改成自動配位');
+  bindPub();
   const title = () => '拉班席位圖';
   const openHtml = html => { const w = window.open(URL.createObjectURL(new Blob([html], { type: 'text/html' })), '_blank'); if (!w) toast('瀏覽器擋住了新分頁，請允許彈出視窗'); };
   $('#smpa').onclick = () => openHtml(SeatMap.printHTML(title(), 'all'));
