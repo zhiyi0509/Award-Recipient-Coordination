@@ -164,7 +164,7 @@ function renderStage() {
     `<span class="muted">${cfg.me ? '我：' + esc(cfg.me) : ''}</span>`;
   const v = route().v;
   const tabs = isAdmin()
-    ? [['admin', '後台'], ['map', '席位圖'], ['scan', '掃描'], ['all', '全部梯次'], ['miss', '找不到'], ['qr', '識別證 QR'], ['issues', '資料核對']]
+    ? [['admin', '後台'], ['map', '自動配位'], ['scan', '掃描'], ['all', '全部梯次'], ['miss', '找不到'], ['qr', '識別證 QR'], ['issues', '資料核對']]
     : [['mine', '我的任務'], ['scan', '掃描'], ['all', '全部梯次'], ['map', '席位圖'], ['miss', '找不到']];
   $('#tabs').innerHTML = tabs.map(([k, t]) => `<a href="#${k}" class="${v === k ? 'on' : ''}">${t}</a>`).join('');
   setNet();
@@ -660,7 +660,7 @@ function hallPanel() {
 function renderSeatAdmin(hl) {
   const I = ensureAuto();
   SeatMap.setReadonly(false); SeatMap.setMarks(null); SeatMap.setQuery('');
-  $('#main').innerHTML = `<h2>席位圖 <span class="muted" style="font-size:16px;font-weight:500">自動配位</span></h2>
+  $('#main').innerHTML = `<h2>自動配位</h2>
   ${isAuto() ? '' : `<div class="panel" style="background:var(--safbg);color:var(--saf)"><b>拉班人員的席位圖目前不是「自動配位」。</b> 這裡可以先排好；確認後按 <button class="btn pri" id="useauto">設為拉班人員的席位圖</button></div>`}
   <div class="sstats" id="seatstats"></div><div class="warnbox" id="seatwarn" hidden></div>
   ${hallPanel()}
@@ -790,7 +790,7 @@ function renderAdmin() {
   <div class="tools" id="svbar" style="position:sticky;bottom:calc(10px + env(safe-area-inset-bottom,0px))" ${dirtyAdmin ? '' : 'hidden'}><button class="btn pri" id="sv">儲存分工與區域</button></div>
   <div class="panel"><h3 style="margin-top:0">席位圖</h3>
     <div class="row">${['無', AUTO, 'Excel', '圖片'].map(t => `<button class="btn ${S().mapType === t ? 'on' : ''}" data-mt="${t}">${t === 'Excel' ? 'Excel 座位表' : t === '圖片' ? '圖片／PDF' : t === AUTO ? '自動配位' : '不使用'}</button>`).join('')}</div>
-    ${S().mapType === AUTO ? `<p class="muted">依會場區塊自動把每位受獎人的席位配到實體座位（區－排－號），拉班人員的席位圖與拉班單都會顯示「前左 3排7號」。會場、保留座與手動調整請到 <a href="#map">席位圖</a> 分頁。</p>` : ''}
+    ${S().mapType === AUTO ? `<p class="muted">依會場區塊自動把每位受獎人的席位配到實體座位（區－排－號），拉班人員的席位圖與拉班單都會顯示「前左 3排7號」。會場、保留座與手動調整請到 <a href="#map">自動配位</a> 分頁。</p>` : ''}
     ${S().mapType === 'Excel' ? gridPanel() : ''}
     ${S().mapType === '圖片' ? `<p class="muted">上傳會場平面圖（JPG、PNG 或 PDF 第一頁）。上傳後，逐排點「第一個座位」和「最後一個座位」，系統會自動推算中間每個座位的位置。已標 ${marked.size}/${groups.length} 排。</p>
       <div class="row"><input type="file" id="mf" accept="image/*,application/pdf"><span class="muted" id="mfs"></span></div>
