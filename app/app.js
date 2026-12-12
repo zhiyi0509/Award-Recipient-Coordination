@@ -716,7 +716,8 @@ function loadReport() {
     ${lt.latM.length ? `<li>按按鈕送出（自己手機上是立即變色，這是背景送到試算表的時間）：一般 ${(pct(lt.latM, .5) / 1000).toFixed(1)} 秒、最慢的 5% ${(m95 / 1000).toFixed(1)} 秒</li>` : ''}
     <li>全部請求中最慢 ${(mx / 1000).toFixed(1)} 秒</li>
     ${lt.marks ? `<li>模擬按鈕 ${lt.marked} 次${lt.run ? '' : '。測完請按上面的「清除所有勾選」'}</li>` : ''}
-    ${errs ? `<li class="warn">錯誤：${errs}</li>` : ''}</ul>`;
+    ${errs ? `<li class="warn">錯誤：${errs}${lt.bad && okr >= 99 ? '（偶發一兩次是正常的網路波動；真正的手機會自動重送，按下的按鈕不會遺失）' : ''}</li>` : ''}</ul>
+    ${lt.hid ? '<p class="muted">測試途中切換到別的分頁或縮小了視窗，瀏覽器會放慢計時，所以「每秒幾次」會偏低。想看準確數字，測試時請停在這個分頁。</p>' : ''}`;
 }
 function showLoad() { const b = $('#ltbox'); if (b) b.innerHTML = loadReport(); }
 function bindLoad() {
@@ -729,7 +730,7 @@ function bindLoad() {
   go.onclick = () => runLoad();
 }
 async function runLoad() {
-  Object.assign(lt, { run: true, stop: false, t0: Date.now(), t1: 0, lat: [], latM: [], ok: 0, bad: 0, errs: {}, marked: 0 });
+  Object.assign(lt, { run: true, stop: false, t0: Date.now(), t1: 0, lat: [], latM: [], ok: 0, bad: 0, errs: {}, marked: 0, hid: false });
   render();
   const end = lt.t0 + lt.sec * 1000, codes = windowBatches().flatMap(b => BY[b.id].map(a => a.code));
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -754,9 +755,11 @@ async function runLoad() {
       await sleep(3500 + Math.random() * 1500);
     }
   };
+  const onHide = () => { if (document.hidden) lt.hid = true; };
+  document.addEventListener('visibilitychange', onHide);
   const tick = setInterval(showLoad, 1000);
   await Promise.all(Array.from({ length: lt.n }, (_, i) => phone(i)));
-  clearInterval(tick); lt.run = false; lt.t1 = Date.now(); render(); sync();
+  clearInterval(tick); document.removeEventListener('visibilitychange', onHide); lt.run = false; lt.t1 = Date.now(); render(); sync();
 }
 
 /* ---------- Excel 座位表上傳 ---------- */
