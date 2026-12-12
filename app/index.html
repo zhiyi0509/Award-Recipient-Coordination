@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>拉班夥伴</title>
+<meta name="claude:search" content="典禮拉班工作人員用的手機工具。依上台梯次與負責區域列出要請出的受獎人、席位與頒發物品，按一下就同步給所有人，斷網也能用；可搜尋受獎人、看席位圖與找不到的人。類似點名簿的大字清單。">
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="theme-color" content="#1a1712">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body data-mode="staff">
+<header id="hdr" hidden><div class="wrap">
+  <div class="top"><h1>拉班夥伴</h1><input id="q" type="search" placeholder="搜尋姓名、分會、編號、席位" autocomplete="off"><span class="net" id="net">連線中</span></div>
+  <div class="stage" id="stage"></div>
+  <nav class="tabs" id="tabs"></nav>
+</div></header>
+<main class="wrap" id="main"><p class="empty">載入中…</p></main>
+<dialog id="dlg"><div class="sheet" id="sheet"></div></dialog>
+<script src="model.js"></script>
+<script src="fake-backend.js"></script>
+<script src="seatmap.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
