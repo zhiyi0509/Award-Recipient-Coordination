@@ -169,3 +169,6 @@ details.panel input:not([type=checkbox]){font:inherit;font-size:15px;padding:6px
 
 .hallimg{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:10px 0}
 .hallimg .muted{flex:1 1 260px;font-size:14px}
+.pubbar{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between}
+.pubbar.un{background:var(--safbg)}
+.pubwarn{color:var(--saf);font-weight:700;font-size:14px}
