@@ -134,7 +134,7 @@ body.wide .wrap{max-width:1320px}
 .smaway{color:var(--bad)}
 .smwrap{overflow:auto;border:1px solid var(--line);border-radius:12px;background:#fff;margin-top:10px;max-height:74svh}
 .smwrap svg{display:block;width:100%;height:auto;user-select:none;-webkit-user-select:none}
-.smwrap.real svg{width:1900px;max-width:none}
+.smwrap.real svg{width:var(--rw,1900px);max-width:none}
 .smwrap.editing svg{touch-action:none}
 .smwrap.editing .st{cursor:grab}
 .smwrap.editing .rl,.smwrap.editing .bt{cursor:pointer}

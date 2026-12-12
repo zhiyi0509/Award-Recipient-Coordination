@@ -12,16 +12,22 @@ const key=p=>p.b+':'+p.r+':'+p.c;
 const same=(a,b)=>!!a&&!!b&&a.b===b.b&&a.r===b.r&&a.c===b.c;
 const sorter=(a,b)=>a.b-b.b||a.r-b.r||a.c-b.c;
 
-const DEFAULT_HALL={
-  stage:'舞台 / 頒獎台',newRow:1,groups:'JK,LMN',
+const DEFAULT_HALL={   // 2026 會員代表大會（暫排 1740 席）：前排 6 區 15×12，後排 15×8、15×8、15×6、15×6、15×8、15×8；中間走道 3 格地磚
+  stage:'舞台',newRow:1,groups:'JK,LMN',
   blocks:[
-    {name:'前左',rows:12,cols:15,x:0,y:0,table:'長條桌x5'},
-    {name:'前中',rows:12,cols:15,x:18,y:0,table:'長條桌x5'},
-    {name:'前右',rows:12,cols:15,x:36,y:0,table:'長條桌x5'},
-    {name:'後左',rows:6,cols:15,x:0,y:14,table:''},
-    {name:'後中',rows:8,cols:15,x:18,y:14,table:''},
-    {name:'後右',rows:8,cols:15,x:36,y:14,table:''}],
-  reserved:[{b:0,row:1,from:1,to:15,label:'理監事'},{b:0,row:2,from:1,to:5,label:'理監事'}]
+    {name:'前1區',rows:12,cols:15,x:0,y:0,table:'長條桌x5'},
+    {name:'前2區',rows:12,cols:15,x:18,y:0,table:'長條桌x5'},
+    {name:'前3區',rows:12,cols:15,x:36,y:0,table:'長條桌x5'},
+    {name:'前4區',rows:12,cols:15,x:55,y:0,table:'長條桌x5'},
+    {name:'前5區',rows:12,cols:15,x:73,y:0,table:'長條桌x5'},
+    {name:'前6區',rows:12,cols:15,x:91,y:0,table:'長條桌x5'},
+    {name:'後1區',rows:8,cols:15,x:0,y:14,table:''},
+    {name:'後2區',rows:8,cols:15,x:18,y:14,table:''},
+    {name:'後3區',rows:6,cols:15,x:36,y:14,table:''},
+    {name:'後4區',rows:6,cols:15,x:55,y:14,table:''},
+    {name:'後5區',rows:8,cols:15,x:73,y:14,table:''},
+    {name:'後6區',rows:8,cols:15,x:91,y:14,table:''}],
+  reserved:[{b:2,row:1,from:1,to:15,label:'理監事'},{b:2,row:2,from:11,to:15,label:'理監事'},{b:3,row:1,from:1,to:15,label:'理監事'},{b:3,row:2,from:1,to:5,label:'理監事'}]
 };
 
 let O=null;          // init options
@@ -227,6 +233,7 @@ function render(){
   a.sel.innerHTML=`<option value="">全場總覽</option>`+batches.map(b=>`<option value="${esc(b.key)}">${esc(b.key)}梯　${esc(b.label).slice(0,24)}（${b.members.length}人）</option>`).join('');
   a.sel.value=sel;
   a.svg.setAttribute('viewBox',`0 0 ${W()} ${HH()}`);
+  a.svg.style.setProperty('--rw',Math.round(W()*1.2)+'px');
   a.svg.innerHTML=stats.fit?mapSVG(batch,query,editing):`<text x="20" y="40" font-size="16" fill="#a3261b">座位不足：需要 ${stats.people} 席，可用 ${stats.capacity} 席。請到後台增加區塊或排數。</text>`;
   a.head.innerHTML=head(batch);
   a.list.innerHTML=list(batch);
