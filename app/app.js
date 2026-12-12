@@ -655,7 +655,7 @@ function hallPanel() {
       <label><input type="checkbox" id="hnew" ${+h.newRow ? 'checked' : ''}> 每個獎項從新的一排開始（引導員好分工）</label>
       <label>同一組代號 <input id="hgroups" value="${esc(h.groups)}" placeholder="JK,LMN" style="width:8em"></label></div>
     <p class="muted">「同一組」的代號當成同一個獎項一起排（交接的現任 J 與新任 K 交錯上台）。座位不夠時自動改成接著坐。不出席的獎不配座位。</p>
-    <div class="tools"><button class="btn pri" id="hsave" ${hallDraft ? '' : 'disabled'}>儲存會場設定</button><button class="btn" id="hcancel" ${hallDraft ? '' : 'hidden'}>放棄變更</button></div></details>`;
+    <div class="tools"><button class="btn pri" id="hsave" ${hallDraft ? '' : 'disabled'}>儲存會場設定</button><button class="btn" id="hdef">套用預設會場（1740 席）</button><button class="btn" id="hcancel" ${hallDraft ? '' : 'hidden'}>放棄變更</button></div></details>`;
 }
 function renderSeatAdmin(hl) {
   const I = ensureAuto();
@@ -711,6 +711,7 @@ function bindHall() {
     else if (e.target.id === 'hbadd') bl.push({ name: '新區塊', rows: 6, cols: 15, x: 0, y: Math.max(...bl.map(b => b.y + b.rows)) + 2, table: '' });
     else if (e.target.id === 'hradd') x.reserved.push({ b: 0, row: 1, from: 1, to: 1, label: '保留' });
     else if (e.target.id === 'hsave') { const j = JSON.stringify(SeatMap.normHall(hallDraft)); return adminSet({ hall: j }, '會場設定已儲存', () => { hallDraft = null; }); }
+    else if (e.target.id === 'hdef') { hallDraft = SeatMap.normHall(null); }
     else if (e.target.id === 'hcancel') { hallDraft = null; smSig = ''; return renderSeatAdmin(); }
     else return;
     changed(); redraw();
@@ -790,7 +791,7 @@ function renderAdmin() {
   <div class="tools" id="svbar" style="position:sticky;bottom:calc(10px + env(safe-area-inset-bottom,0px))" ${dirtyAdmin ? '' : 'hidden'}><button class="btn pri" id="sv">儲存分工與區域</button></div>
   <div class="panel"><h3 style="margin-top:0">席位圖</h3>
     <div class="row">${['無', AUTO, 'Excel', '圖片'].map(t => `<button class="btn ${S().mapType === t ? 'on' : ''}" data-mt="${t}">${t === 'Excel' ? 'Excel 座位表' : t === '圖片' ? '圖片／PDF' : t === AUTO ? '自動配位' : '不使用'}</button>`).join('')}</div>
-    ${S().mapType === AUTO ? `<p class="muted">依會場區塊自動把每位受獎人的席位配到實體座位（區－排－號），拉班人員的席位圖與拉班單都會顯示「前左 3排7號」。會場、保留座與手動調整請到 <a href="#map">席位圖</a> 分頁。</p>` : ''}
+    ${S().mapType === AUTO ? `<p class="muted">依會場區塊自動把每位受獎人的席位配到實體座位（區－排－號），拉班人員的席位圖與拉班單都會顯示「前3區 5排7號」。會場、保留座與手動調整請到 <a href="#map">席位圖</a> 分頁。</p>` : ''}
     ${S().mapType === 'Excel' ? gridPanel() : ''}
     ${S().mapType === '圖片' ? `<p class="muted">上傳會場平面圖（JPG、PNG 或 PDF 第一頁）。上傳後，逐排點「第一個座位」和「最後一個座位」，系統會自動推算中間每個座位的位置。已標 ${marked.size}/${groups.length} 排。</p>
       <div class="row"><input type="file" id="mf" accept="image/*,application/pdf"><span class="muted" id="mfs"></span></div>
