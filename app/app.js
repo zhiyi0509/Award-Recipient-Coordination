@@ -600,7 +600,7 @@ function ensureAuto() {
   if (!smHost) {
     smHost = document.createElement('div'); smHost.className = 'smhost';
     let tip = $('#smtip'); if (!tip) { tip = document.createElement('div'); tip.id = 'smtip'; tip.hidden = true; document.body.appendChild(tip); }
-    SeatMap.init({ root: smHost, tip, readonly: !isAdmin(), colors: () => AWARD_COLORS, statusText: seatStatusText, onSave: saveSeatMoves,
+    SeatMap.init({ root: smHost, tip, readonly: !isAdmin(), colors: () => AWARD_COLORS, onSeat: c => seatInfo(c), statusText: seatStatusText, onSave: saveSeatMoves,
       onChange: m => { seatMsg = ''; seatDraft = { rev: Number(S().movesRev || 0), moves: m }; save('lb-seatdraft', seatDraft); smLocal++; smSig = sigOf(); SeatMap.setStatus(seatStatusText()); seatStats(); } });
   }
   const sig = sigOf();
@@ -619,12 +619,8 @@ function renderAutoMap(hl, tg, head) {
   const I = ensureAuto();
   SeatMap.setReadonly(true);
   const hp = hl && pidOfCode(normSeat(hl));
-  $('#main').innerHTML = head + `<p class="muted">${I && I.fit ? '全場總覽標出拉班範圍內要請出的人；上方可切換梯次，看那一梯每個人坐哪裡（數字＝上台順序，紅框＝坐在別的獎的席位）。點座位看是誰。' : '後台的會場座位不夠，請組長到「自動配位」調整。'}</p>`;
+  $('#main').innerHTML = head + `<p class="muted">${I && I.fit ? '全場總覽標出拉班範圍內要請出的人；上方可切換梯次，看那一梯每個人坐哪裡（數字＝上台順序，紅框＝坐在別的獎的席位）。點座位看是誰；兩指開合或按 ＋－ 縮放，「本梯」「前3區」可直接跳過去。' : '後台的會場座位不夠，請組長到「自動配位」調整。'}</p>`;
   $('#main').append(smHost);
-  if (hp || innerWidth < 900) {   // 手機或正在找人：用原尺寸，可左右滑動，字才看得清楚
-    const wr = smHost.querySelector('[data-a="wrap"]'), zb = smHost.querySelector('[data-a="zoom"]');
-    if (wr && !wr.classList.contains('real')) { wr.classList.add('real'); if (zb) zb.textContent = '縮至全寬'; }
-  }
   SeatMap.setMarks(autoMarks(tg));
   SeatMap.setQuery(hp ? P[hp].seat : '', !!hp);
   bind();
