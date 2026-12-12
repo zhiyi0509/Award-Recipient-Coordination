@@ -350,7 +350,7 @@ function csv(){
   return '﻿'+L.join('\r\n');
 }
 
-window.SeatMap={layout:()=>({fit:stats.fit,blocks:B,reserved:H?H.reserved:[],seats:seats.filter(x=>P[x.seat]).map(x=>({seat:x.seat,name:x.name,unit:x.unit,awards:x.awards,p:P[x.seat],loc:locTxt(P[x.seat])}))}),init,update,render,setMoves,info,moves,printHTML,csv,setStatus,DEFAULT_HALL,normHall,hasSel:()=>!!sel,
+window.SeatMap={init,update,render,setMoves,info,moves,printHTML,csv,setStatus,DEFAULT_HALL,normHall,hasSel:()=>!!sel,
   setQuery:(q,scroll)=>{if(q!==query||scroll){query=q;scrollHit=!!scroll&&!!q;render()}},
   setMarks:m=>{MARKS=m;render()},setReadonly:on=>{readonly=!!on;if(readonly&&editing)setEdit(false);else render()},
   select:k=>{sel=batches.some(b=>b.key===k)?k:'';render()},isEditing:()=>editing||!!drag,
