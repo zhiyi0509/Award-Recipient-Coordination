@@ -76,20 +76,19 @@ function build(rows,labelOf){
   stats.batches=batches.length;
 }
 function applyMoves(mv){
+  // 調整存的是「這個席位現在坐哪裡」的絕對位置。先把有調整的席位全部拿起來，再依序放到目標；
+  // 目標上若坐著沒調整的人，他改坐空出來的位子（＝互換）。兩個調整搶同一個位子時，後面那筆略過。
   P={};for(const k in base)P[k]=base[k];
-  occ={};for(const k in P)occ[key(P[k])]=k;
   lostMoves=0;
   const valid=p=>p&&B[p.b]&&p.r>=1&&p.r<=B[p.b].rows&&p.c>=1&&p.c<=B[p.b].cols&&!RES[p.b][p.r+'-'+p.c];
-  for(const s in (mv||{})){
-    if(!P[s])continue;const t={b:+mv[s].b,r:+mv[s].r,c:+mv[s].c};
-    if(!valid(t)){lostMoves++;continue}
-    const who=occ[key(t)];
-    if(who&&who!==s){ // 對方也有調整就跳過（避免互相覆蓋），否則互換
-      if(mv[who]){lostMoves++;continue}
-      P[who]=P[s];occ[key(P[who])]=who;
-    }else delete occ[key(P[s])];
-    P[s]=t;occ[key(t)]=s;
-  }
+  const list=[];
+  for(const s in (mv||{})){if(!P[s])continue;const t={b:+mv[s].b,r:+mv[s].r,c:+mv[s].c};if(valid(t))list.push([s,t]);else lostMoves++}
+  occ={};for(const k in P)occ[key(P[k])]=k;
+  list.forEach(([s])=>delete occ[key(P[s])]);
+  const claimed={},pending=[];
+  list.forEach(([s,t])=>{const k=key(t);if(claimed[k]){lostMoves++;pending.push(s);return}claimed[k]=s;const u=occ[k];if(u)pending.push(u);P[s]=t;occ[k]=s});
+  const freed=list.map(([s])=>base[s]).filter(p=>!occ[key(p)]).sort(sorter);
+  pending.forEach(s=>{const own=base[s];let t=!occ[key(own)]?own:freed.find(p=>!occ[key(p)]);if(!t){lostMoves++;return}P[s]=t;occ[key(t)]=s});
 }
 const moves=()=>{const o={};for(const k in P)if(!same(P[k],base[k]))o[k]={b:P[k].b,r:P[k].r,c:P[k].c};return o};
 
@@ -350,7 +349,10 @@ function csv(){
   return '﻿'+L.join('\r\n');
 }
 
-window.SeatMap={init,update,render,setMoves,info,moves,printHTML,csv,setStatus,DEFAULT_HALL,normHall,hasSel:()=>!!sel,
+window.SeatMap={exportData:()=>({fit:stats.fit,stats:{...stats},hall:H,blocks:B,reserved:H?H.reserved:[],
+    seats:seats.map(x=>({seat:x.seat,name:x.name,unit:x.unit,awards:x.awards,p:P[x.seat],moved:!same(P[x.seat],base[x.seat])})),
+    batches:batches.map(b=>({key:b.key,label:b.label,summary:summarize(b.members.map(m=>m.seat)),members:b.members.map(m=>({...m,p:P[m.seat]}))}))}),
+  init,update,render,setMoves,info,moves,printHTML,csv,setStatus,DEFAULT_HALL,normHall,hasSel:()=>!!sel,
   setQuery:(q,scroll)=>{if(q!==query||scroll){query=q;scrollHit=!!scroll&&!!q;render()}},
   setMarks:m=>{MARKS=m;render()},setReadonly:on=>{readonly=!!on;if(readonly&&editing)setEdit(false);else render()},
   select:k=>{sel=batches.some(b=>b.key===k)?k:'';render()},isEditing:()=>editing||!!drag,
