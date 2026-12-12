@@ -634,7 +634,7 @@ function renderAdmin() {
     <p class="muted">給拉班人員的連結（他們看不到後台）：<br><b style="overflow-wrap:anywhere">${esc(staffLink())}</b></p>
     <p class="muted">組長的管理碼在試算表「_管理者」分頁，每人一組；刪掉那一列就停用。</p>
     <p class="muted">受獎資料直接在 Google 試算表修改（例如補上 C 會務輔導有功獎），改完按「重新讀取試算表」：先在這裡核對，沒問題再按「發布給所有手機」，大家的手機幾秒內自動更新，已按的紀錄保留。</p>
-    <div class="tools"><button class="btn" id="rl">重新讀取試算表</button><button class="btn pri" id="pub">發布給所有手機</button><button class="btn warnb" id="rs">清除所有勾選（演練後用）</button></div><p class="muted" id="rsmsg" role="status">${esc(resetMsg)}</p></div>
+    <div class="tools"><button class="btn" id="rl">重新讀取試算表</button><button class="btn pri" id="pub">發布給所有手機</button><button class="btn warnb" id="rs">清除所有勾選（演練後用）</button></div><p class="muted" id="rsmsg" role="status">${esc(resetMsg)}</p>${dataPanel()}</div>
   ${loadPanel()}`;
 
   // 先改畫面、再背景存到試算表（Apps Script 回應常要好幾秒，不讓組長乾等）
@@ -692,7 +692,7 @@ function renderAdmin() {
   };
   $('#rl').onclick = async () => { await reloadData(true); toast(`已讀取：${D.batches.length} 梯、${D.awards.length} 人次、${D.people.length} 位受獎人；待確認 ${D.issues.length} 項（看「資料核對」）`); };
   $('#pub').onclick = () => post({ data: true }, '受獎資料已發布');
-  bindLoad();
+  bindLoad(); bindData();
   $('#rs').onclick = async e => { const b = e.target; if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '確定清除？再按一次（紀錄會先備份）'; return; }
     b.disabled = true; b.textContent = '清除中…（約 5–15 秒）';
     let r;
@@ -810,6 +810,87 @@ async function readGridFile(file) {
   const count = n => sheets[n].flat().filter(v => M.CODE_RE.test(normSeat(v))).length;
   const pick = wb.SheetNames.slice().sort((a, b) => count(b) - count(a))[0];   // 自動選座位號碼最多的分頁
   return { file: file.name, sheets, counts: Object.fromEntries(wb.SheetNames.map(n => [n, count(n)])), pick };
+}
+/* ---------- 用 Excel 更新受獎資料：讀檔 → 和現在比對 → 確認後寫入試算表並發布給所有手機 ---------- */
+let dataDraft = null;   // { file, sheets, skipped, report }
+const isAwardSheet = n => n === '總表' || /^[A-Z]-/.test(n);
+async function readDataFile(file) {
+  await loadXLSX();
+  const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+  const sheets = {}, skipped = [];
+  wb.SheetNames.forEach(n => {
+    const name = n.trim();
+    if (isAwardSheet(name)) sheets[name] = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: '', blankrows: true });
+    else skipped.push(n);
+  });
+  if (!Object.keys(sheets).length) throw new Error('找不到受獎分頁（分頁名稱要是「總表」或英文字母加「-」開頭，例如「B-優秀分會」）');
+  return { file: file.name, sheets, skipped, report: compareData(sheets) };
+}
+function compareData(newSheets) {
+  // 和試算表其他（沒上傳的）分頁合起來算，才是更新後的完整樣子
+  const merged = Object.assign({}, boot.sheets, newSheets);
+  let N;
+  try { N = M.build(merged); } catch (e) { return { error: '這份 Excel 的格式讀不懂：' + (e.message || e) }; }
+  const oldA = A, newA = {}; N.awards.forEach(a => (newA[a.code] = a));
+  const added = Object.keys(newA).filter(c => !oldA[c]).sort(M.cmpCode);
+  const removed = Object.keys(oldA).filter(c => !newA[c]).sort(M.cmpCode);
+  const changed = [];
+  Object.keys(newA).filter(c => oldA[c]).sort(M.cmpCode).forEach(c => {
+    const o = oldA[c], n = newA[c], d = [];
+    if ((o.name || '') !== (n.name || '')) d.push(`姓名 ${o.name || '（空白）'}→${n.name || '（空白）'}`);
+    if ((o.seat || '') !== (n.seat || '')) d.push(`席位 ${o.seat}→${n.seat}`);
+    if ((o.unit || '') !== (n.unit || '')) d.push(`單位 ${o.unit || '（空白）'}→${n.unit || '（空白）'}`);
+    if (d.length) changed.push(c + '：' + d.join('，'));
+  });
+  const markedGone = removed.filter(c => st[c]);
+  const kept = Object.keys(boot.sheets || {}).filter(n => isAwardSheet(n) && !newSheets[n]);
+  return { N, added, removed, changed, markedGone, kept, newSheets: Object.keys(newSheets) };
+}
+function dataPanel() {
+  let h = `<h3>用 Excel 更新受獎資料</h3>
+    <p class="muted">上傳最新的拉班總表 Excel（和原本的格式一樣）。系統會先和現在的資料比對，列出新增、刪除、改了什麼；確認後才寫入試算表，所有手機自動更新，已按的紀錄保留。舊資料會先備份成雲端硬碟裡的一份試算表。</p>
+    <div class="row"><label class="btn pri" style="cursor:pointer">上傳拉班總表 Excel<input type="file" id="df" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden></label><span class="muted" id="dfs"></span></div>`;
+  if (!dataDraft) return h;
+  const r = dataDraft.report;
+  if (r.error) return h + `<p class="warn">${esc(r.error)}</p><div class="tools"><button class="btn" id="dc">取消</button></div>`;
+  const N = r.N, row = (l, t, cls = '') => l.length ? `<li class="${cls}">${t} <b>${l.length}</b>：${listOut(l, 20)}</li>` : '';
+  h += `<div class="panel" style="background:var(--bg);border:1px solid var(--line)"><b>${esc(dataDraft.file)}</b>
+    <ul>
+      <li>讀到 ${r.newSheets.length} 個受獎分頁：${listOut(r.newSheets, 20)}</li>
+      ${dataDraft.skipped.length ? `<li class="muted">略過（不是受獎分頁）：${listOut(dataDraft.skipped, 10)}</li>` : ''}
+      ${r.kept.length ? `<li class="muted">試算表上這些分頁不在 Excel 裡，會保留不動：${listOut(r.kept, 10)}</li>` : ''}
+      <li>更新後：<b>${N.batches.length}</b> 梯、<b>${N.awards.length}</b> 人次、<b>${N.people.length}</b> 位受獎人（現在 ${D.batches.length} 梯、${D.awards.length} 人次、${D.people.length} 位）</li>
+      ${row(r.added, '新增人次')}
+      ${row(r.removed, '刪除人次', 'warn')}
+      ${row(r.changed, '資料有改', '')}
+      ${r.markedGone.length ? `<li class="warn">這些人已經按過「已到授獎區／找不到」，但新資料裡沒有他們的編號，紀錄會對不上：${listOut(r.markedGone, 20)}</li>` : ''}
+      ${!r.added.length && !r.removed.length && !r.changed.length ? '<li>受獎人的編號、姓名、席位、單位都沒有變動。</li>' : ''}
+      <li class="${N.issues.length ? 'warn' : ''}">資料待確認 ${N.issues.length} 項${N.issues.length ? '：' + listOut(N.issues.map(i => i.type + '｜' + i.detail), 8) : ' ✓'}</li>
+    </ul>
+    <div class="tools"><button class="btn pri" id="du">確認更新並發布給所有手機</button><button class="btn" id="dc">取消</button></div>
+    <p class="muted">${N.awards.length < D.awards.length * 0.5 ? '<b class="warn">注意：更新後的人次比現在少一半以上，請確認是不是選錯檔案。</b> ' : ''}典禮進行中請盡量不要更新。</p></div>`;
+  return h;
+}
+function bindData() {
+  const df = $('#df'); if (!df) return;
+  df.onchange = async () => {
+    const f = df.files[0]; if (!f) return;
+    const tip = $('#dfs'); if (tip) tip.textContent = '讀取中…';
+    try { dataDraft = await readDataFile(f); render(); }
+    catch (e) { const m = '讀不到這個檔案：' + (e.message || '請確認是 Excel 檔'); const x = $('#dfs'); if (x) x.textContent = m; toast(m); }
+  };
+  const dc = $('#dc'); if (dc) dc.onclick = () => { dataDraft = null; render(); };
+  const du = $('#du'); if (du) du.onclick = async () => {
+    du.disabled = true; du.textContent = '寫入試算表中…（約 10–30 秒）';
+    try {
+      const r = await call({ a: 'uploadData', k: cfg.key, sheets: dataDraft.sheets }, true);
+      if (!r.ok) throw new Error({ admin_only: '這組碼沒有後台權限', bad_action: '試算表上的 Apps Script 是舊版，請部署新版本', no_award_sheets: '找不到受獎分頁' }[r.err] || r.err);
+      dataDraft = null; await reloadData(true); render();
+      toast(`受獎資料已更新並發布：${D.batches.length} 梯、${D.awards.length} 人次`);
+      if (r.backup) resetMsg = '舊資料已備份：雲端硬碟裡的「拉班資料備份_…」試算表。';
+      showRs();
+    } catch (e) { du.disabled = false; du.textContent = '再試一次'; toast('更新失敗：' + (e.message || '請確認網路')); }
+  };
 }
 const listOut = (l, n = 30) => l.slice(0, n).map(esc).join('、') + (l.length > n ? ` …等 ${l.length} 個` : '');
 function gridPanel() {

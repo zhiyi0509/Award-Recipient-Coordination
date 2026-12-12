@@ -74,6 +74,7 @@ function handle_(p) {
       case 'admin': need('admin'); return out_(adminSave_(p.set || {}, adminName));
       case 'uploadMap': need('admin'); return out_(uploadMap_(p.mime, p.b64));
       case 'uploadGrid': need('admin'); return out_(uploadGrid_(p.rows, adminName));
+      case 'uploadData': need('admin'); return out_(uploadData_(p.sheets, adminName));
       case 'reset': need('admin'); return out_(reset_());
       default: return out_({ ok: false, err: 'bad_action' });
     }
@@ -235,6 +236,44 @@ function adminSave_(set, who) {
   if (set.points) replace(SH.pts, ['群組', 'x1', 'y1', 'x2', 'y2'], set.points.map(p => [p.g, p.x1, p.y1, p.x2, p.y2].map(String)));
   bump_('sv');
   return Object.assign({ ok: true }, state_(readSettings_()));
+}
+/** 後台上傳拉班總表 Excel：先把現在的受獎分頁備份成一份新試算表，再整頁換成 Excel 的內容，最後通知所有手機重抓 */
+function uploadData_(sheets, who) {
+  const isAward = n => n === '總表' || /^[A-Z]-/.test(n);
+  const names = Object.keys(sheets || {}).filter(n => isAward(n) && Array.isArray(sheets[n]));
+  if (!names.length) throw new Error('no_award_sheets');
+  if (names.length > 40) throw new Error('too_many_sheets');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const ss = SpreadsheetApp.getActive();
+    const stamp = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyyMMdd_HHmm');
+    // 1. 備份：舊的受獎分頁複製到雲端硬碟裡的一份新試算表（不放在這份裡，避免分頁越來越多）
+    const olds = ss.getSheets().filter(sh => isAward(sh.getName()));
+    let backupUrl = '';
+    if (olds.length) {
+      const bk = SpreadsheetApp.create('拉班資料備份_' + stamp);
+      olds.forEach(sh => sh.copyTo(bk).setName(sh.getName()));
+      bk.deleteSheet(bk.getSheets()[0]);   // 新試算表預設的空白分頁
+      backupUrl = bk.getUrl();
+    }
+    // 2. 逐頁換成新內容：先建新分頁寫好，再刪舊的、改名，位置不變
+    names.forEach(n => {
+      const rows = sheets[n].slice(0, 5000).map(r => (r || []).slice(0, 80).map(v => (v == null ? '' : String(v))));
+      while (rows.length && rows[rows.length - 1].every(v => !v)) rows.pop();
+      const w = Math.max(1, ...rows.map(r => r.length));
+      const data = rows.length ? rows.map(r => r.concat(Array(w - r.length).fill(''))) : [['']];
+      const old = ss.getSheetByName(n);
+      const tmp = ss.insertSheet(n + '__上傳中', old ? old.getIndex() - 1 : ss.getNumSheets());
+      tmp.getRange(1, 1, data.length, w).setNumberFormat('@').setValues(data);
+      if (old) ss.deleteSheet(old);
+      tmp.setName(n);
+    });
+    SpreadsheetApp.flush();
+    ss.toast('受獎資料由「' + who + '」用 Excel 更新（' + names.length + ' 個分頁）', '拉班夥伴', 8);
+    bump_('dv'); bump_('sv');
+    return { ok: true, sheets: names, backup: backupUrl };
+  } finally { lock.releaseLock(); }
 }
 function uploadMap_(mime, b64) {
   if (!/^image\//.test(mime || '')) throw new Error('only_image');
