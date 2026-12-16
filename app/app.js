@@ -54,6 +54,8 @@ function applyBoot(b) {
   D.pairs.forEach(([x, y]) => { PAIR[x] = y; PAIR[y] = x; });
 }
 function applyState(r) {
+  const oldPub = boot.settings && boot.settings.pubAt;
+  if (MODE === 'staff' && r.settings && r.settings.pubAt && oldPub && r.settings.pubAt !== oldPub) setTimeout(() => toast('席位圖已更新為最新版（' + hhmm(r.settings.pubAt) + ' 發佈）'), 300);
   // 受獎資料改版（後台按了「重新讀取試算表」）→ 背景重抓整份資料
   if (r.dv !== undefined && (boot.dv === undefined ? r.dv > 0 : r.dv !== boot.dv)) setTimeout(reloadData, 50);
   ['sv', 'settings', 'staff', 'zones', 'points', 'grid'].forEach(k => { if (r[k] !== undefined) boot[k] = r[k]; });
@@ -156,7 +158,11 @@ async function fetchMap() {
 /* ---------- 路由與外框 ---------- */
 const route = () => { const h = decodeURIComponent(location.hash.slice(1)); const [v, arg] = h.split('/'); return { v: v || (MODE === 'admin' ? 'admin' : 'mine'), arg }; };
 addEventListener('hashchange', () => { $('#q').value = ''; render(); scrollTo(0, 0); });
-function refresh() { const v = route().v; if ((dirtyAdmin && v === 'admin') || v === 'scan' || v === 'qr') return renderStage(); const y = scrollY; render(); scrollTo(0, y); }
+function refresh() { const v = route().v; if ((dirtyAdmin && v === 'admin') || v === 'scan' || v === 'qr') return renderStage();
+  if (smHost && smHost.isConnected && !$('#q').value.trim()) {   // 席位圖畫面：只更新標示，不重畫（保留捲動位置與拖曳中的狀態）
+    if ((v === 'seat' || v === 'map') && isAdmin()) { renderStage(); seatStats(); return; }
+    if (v === 'map' && isAuto()) { renderStage(); ensureAuto(); SeatMap.setMarks(autoMarks(mapTargets())); return; }
+  } const y = scrollY; render(); scrollTo(0, y); }
 
 function renderStage() {
   const w = windowBatches(), cur = D.batches[curIdx()];
@@ -166,7 +172,7 @@ function renderStage() {
     `<span class="muted">${cfg.me ? '我：' + esc(cfg.me) : ''}</span>`;
   const v = route().v;
   const tabs = isAdmin()
-    ? [['admin', '後台'], ['scan', '掃描'], ['all', '全部梯次'], ['map', '席位圖'], ['miss', '找不到'], ['qr', '識別證 QR'], ['issues', '資料核對']]
+    ? [['admin', '後台'], ['map', '席位圖'], ['scan', '掃描'], ['all', '全部梯次'], ['miss', '找不到'], ['qr', '識別證 QR'], ['issues', '資料核對']]
     : [['mine', '我的任務'], ['scan', '掃描'], ['all', '全部梯次'], ['map', '席位圖'], ['miss', '找不到']];
   $('#tabs').innerHTML = tabs.map(([k, t]) => `<a href="#${k}" class="${v === k ? 'on' : ''}">${t}</a>`).join('');
   setNet();
@@ -180,6 +186,8 @@ function render() {
   const { v, arg } = route();
   if (v === 'b') return renderBatch(arg);
   if (v === 'all') return renderAll();
+  document.body.classList.toggle('wide', (v === 'map' || v === 'seat') && isAdmin());
+  if ((v === 'map' || v === 'seat') && isAdmin()) return renderSeatAdmin(arg);   // 後台的席位圖＝自動配位頁
   if (v === 'map') return renderMap(arg);
   if (v !== 'scan') stopCam();
   if (v === 'scan') return renderScan();
@@ -204,7 +212,7 @@ function card(a) {
   const others = p.codes.filter(c => c !== a.code);
   const pr = PAIR[a.code] ? A[PAIR[a.code]] : null;
   const seatBox = a.fromSeat
-    ? `<div class="seat" data-seat="${esc(a.seat)}"><small>到席位請出</small><b>${esc(a.seat)}</b></div>`
+    ? `<div class="seat" data-seat="${esc(a.seat)}"><small>到席位請出</small><b>${esc(a.seat)}</b>${locOf(a.seat) ? `<small class="loc">${esc(locOf(a.seat))}</small>` : ''}</div>`
     : `<div class="seat onstage" data-p="${esc(a.pid)}"><small>領完 ${esc(a.prevCode || '前一個獎')}</small><b>在授獎區</b><small>不用回座位找</small></div>`;
   return `<div class="card ${s ? s.s : ''} ${a.absent ? 'absent' : ''}" data-c="${esc(a.code)}">
   <span class="no">${esc(a.code)}</span>
@@ -292,7 +300,7 @@ function openPerson(pid, hl) {
   const p = P[pid], aw = p.codes.map(c => A[c]), ci = curIdx(), w = whereNow(p);
   $('#sheet').innerHTML = `<button class="x" id="cx" aria-label="關閉">×</button><h3>${esc(p.name)}</h3>
   <div class="muted">${esc([...new Set(aw.map(a => a.unit).filter(Boolean))].join('、'))}</div>
-  <div class="where ${w.stage ? 'onstage' : ''}"><div><div>${esc(w.sub)}</div><b>${esc(w.text)}</b></div><div>席位 ${esc(p.seat)}<br>共 ${aw.length} 個獎，領完第一個就留在授獎區</div></div>
+  <div class="where ${w.stage ? 'onstage' : ''}"><div><div>${esc(w.sub)}</div><b>${esc(w.text)}</b></div><div>席位 ${esc(p.seat)}${locOf(p.seat) ? `<br><b style="font-size:inherit">${esc(locOf(p.seat))}</b>` : ''}<br>共 ${aw.length} 個獎，領完第一個就留在授獎區</div></div>
   <div class="tools"><a class="btn" href="#map/${esc(p.seat)}" id="tomap">在席位圖上看 ${esc(p.seat)}</a></div>
   ${aw.map(a => { const s = st[a.code], k = D.batches.indexOf(B[a.batch]);
     const when = k < ci ? '已過' : k === ci ? '台上' : `第 ${k + 1} 梯`;
@@ -492,6 +500,7 @@ function renderMap(hl) {
   const legend = `<div class="legend"><span><i style="background:var(--saf)"></i>要請出</span><span><i style="background:var(--ok)"></i>已帶出</span><span><i style="background:var(--bad)"></i>找不到／查詢中</span></div>`;
   const hlP = hl && P[pidOfCode(normSeat(hl))];
   let head = `<h2>席位圖</h2><p class="muted">${hlP ? `正在找：<b>${esc(hlP.name)}</b> 席位 <b>${esc(hlP.seat)}</b>` : `標出拉班範圍內要請出的 ${tg.length} 人${me() && me().mode === 'zone' ? '（只顯示我的區域）' : ''}`}</p>${legend}`;
+  if (type === AUTO) return renderAutoMap(hl, tg, head);
   if (type === '圖片' && mapImg) {
     const dots = tg.map(a => { const pos = seatPos(a.seat); return pos ? `<span class="dot ${cls(a)}" style="left:${pos.x * 100}%;top:${pos.y * 100}%" data-p="${esc(a.pid)}" title="${esc(a.seat)}"></span>` : ''; }).join('');
     const hp = hlP && seatPos(hlP.seat);
@@ -573,6 +582,223 @@ function seatInfo(code) {
   if (!$('#dlg').open) $('#dlg').showModal();
 }
 
+/* ---------- 自動配位席位圖 ----------
+ * 同一人多獎只坐一個位子（席位＝最早的獎），一梯的人常散在不同區：把每個席位配到會場的實體椅子，
+ * 拉班人員一看就知道去哪幾排請人。會場設定、手動調整存在 _設定（會場設定／席位調整／席位調整版本）。 */
+const AUTO = '自動配位';
+const isAuto = () => S().mapType === AUTO;
+const AWARD_COLORS = { A: '#F7C6D9', B: '#FFDF80', C: '#E9D3B5', D: '#BFE0F5', E: '#DACDF3', F: '#CDE8C4', G: '#FFD2AE', H: '#E2E8A2', I: '#B5EADA', J: '#A9CDF2', K: '#C8EFF5', L: '#C7B6EC', M: '#F0C8F2', N: '#F8B9AA' };
+let smHost = null, smD = null, smSig = '', smLocal = 0, seatMsg = '', seatDraft = load('lb-seatdraft'), seatConflict = null, hallDraft = null;
+const jparse = (v, d) => { try { const o = JSON.parse(v); return o == null ? d : o; } catch (e) { return d; } };
+// 拉班夥伴只看「已發佈」的版本；後台編輯的是工作版本，按「發佈給拉班夥伴」才會換。從沒發佈過時沿用工作版本。
+const usePub = () => !isAdmin() && !!S().pubAt;
+const hallOf = () => jparse((usePub() ? S().pubHall : S().hall) || 'null', null);
+const movesOf = () => jparse((usePub() ? S().pubMoves : S().moves) || '{}', {});
+const seatUnpublished = () => !!hallDraft || !!myDraft() || !S().pubAt || (S().hall || '') !== (S().pubHall || '') || (S().moves || '') !== (S().pubMoves || '') || !isAuto();
+const myDraft = () => (isAdmin() && seatDraft && seatDraft.rev === Number(S().movesRev || 0) ? seatDraft.moves : null);
+function seatStatusText() {
+  if (seatMsg) return seatMsg;
+  if (myDraft()) return '有調整尚未儲存（已暫存在這台裝置）';
+  return Number(S().movesRev || 0) ? `已儲存的調整 ${Object.keys(movesOf()).length} 席（第 ${S().movesRev} 版）` : '尚無手動調整';
+}
+function ensureAuto() {
+  if (!window.SeatMap || !D) return null;
+  if (!smHost) {
+    smHost = document.createElement('div'); smHost.className = 'smhost';
+    let tip = $('#smtip'); if (!tip) { tip = document.createElement('div'); tip.id = 'smtip'; tip.hidden = true; document.body.appendChild(tip); }
+    SeatMap.init({ root: smHost, tip, readonly: !isAdmin(), colors: () => AWARD_COLORS, onSeat: c => seatInfo(c), statusText: seatStatusText, onSave: saveSeatMoves,
+      onChange: m => { seatMsg = ''; seatDraft = { rev: Number(S().movesRev || 0), moves: m }; save('lb-seatdraft', seatDraft); smLocal++; smSig = sigOf(); SeatMap.setStatus(seatStatusText()); seatStats(); } });
+  }
+  const sig = sigOf();
+  if (D !== smD || sig !== smSig) {
+    smD = D; smSig = sig;
+    const rows = D.batches.flatMap(b => BY[b.id] || []).filter(a => !a.absent).map(a => ({ code: a.code, seat: P[a.pid].seat, unit: a.unit, name: P[a.pid].name || a.name }));
+    SeatMap.update({ rows, labelOf: c => (B[M.batchOf(c)] || {}).title || '', hall: hallDraft || hallOf(), moves: myDraft() || movesOf() });
+    SeatMap.setStatus(seatStatusText());
+  }
+  return SeatMap.info();
+}
+const sigOf = () => [boot.sv, S().movesRev || 0, smLocal, hallDraft ? JSON.stringify(hallDraft) : ''].join('|');
+const locOf = seat => (isAuto() && ensureAuto()?.fit ? SeatMap.loc(seat) : '');
+function autoMarks(tg) { const m = {}; tg.forEach(a => { const v = st[a.code]?.s, k = P[a.pid].seat; m[k] = v === 'out' ? 'ok' : v === 'miss' ? 'miss' : 'want'; }); return m; }
+function renderAutoMap(hl, tg, head) {
+  const I = ensureAuto();
+  SeatMap.setReadonly(true);
+  const hp = hl && pidOfCode(normSeat(hl));
+  $('#main').innerHTML = head + `<p class="muted">${I && I.fit ? '全場總覽標出拉班範圍內要請出的人；上方可切換梯次，看那一梯每個人坐哪裡（數字＝上台順序，紅框＝坐在別的獎的席位）。點座位看是誰；兩指開合或按 ＋－ 縮放，「本梯」「前3區」可直接跳過去。' : '後台的會場座位不夠，請組長到「自動配位」調整。'}</p>`;
+  $('#main').append(smHost);
+  SeatMap.setMarks(autoMarks(tg));
+  SeatMap.setQuery(hp ? P[hp].seat : '', !!hp);
+  bind();
+}
+function seatStats() {
+  const box = $('#seatstats'); if (!box || !D) return;
+  const pb = $('#pubbar'); if (pb && !$('#pubseat')?.dataset.sure) { pb.outerHTML = pubPanel(); bindPub(); }
+  const I = ensureAuto(); if (!I) return;
+  const away = D.people.reduce((n, p) => n + Math.max(0, p.codes.filter(c => !A[c].absent).length - 1), 0);
+  box.innerHTML = [[I.people + ' 席', '要配座位的受獎人'], [`${I.capacity} 席・空 ${Math.max(0, I.capacity - I.people)}`, '會場可用座位'], [I.batches + ' 梯', '梯次'], [away + ' 人次', '坐在別的獎的席位'], [I.moved + ' 席', '手動調整' + (myDraft() ? '（未儲存）' : '')]]
+    .map(([b, t]) => `<div><b>${esc(b)}</b><span>${esc(t)}</span></div>`).join('');
+  const w = [];
+  if (!I.fit) w.push(`座位不足：需要 ${I.people} 席，會場只有 ${I.capacity} 席。請增加排數或區塊，或減少保留座。`);
+  else if (+(hallDraft || hallOf() || {}).newRow !== 0 && !I.newRow) w.push('每個獎項換排會坐不下，已自動改成接著坐。');
+  if (I.lost) w.push(`有 ${I.lost} 筆手動調整套不上（席位已不存在、位置超出會場或互相衝突），已略過。`);
+  if (seatConflict) w.push(`別的組長在你之前儲存了調整，畫面已換成最新版；你的 ${Object.keys(seatConflict).length} 筆調整還在，按「合併我的調整」後再儲存。`);
+  const wb = $('#seatwarn'); if (wb) { wb.hidden = !w.length; wb.innerHTML = w.map(x => `<div>⚠ ${esc(x)}</div>`).join(''); }
+  const mg = $('#smmerge'); if (mg) mg.hidden = !seatConflict;
+  const p1 = $('#smp1'); if (p1) { p1.disabled = !I.fit || !SeatMap.hasSel(); p1.textContent = SeatMap.hasSel() ? '只印 ' + SeatMap.selLabel() : '只印目前梯次（先選梯次）'; }
+}
+function hallPanel() {
+  const h = SeatMap.normHall(hallDraft || hallOf());
+  const blocks = h.blocks.map((b, i) => `<tr><td>${i + 1}</td><td><input data-hb="${i}" data-k="name" value="${esc(b.name)}"></td><td><input type="number" min="1" max="60" data-hb="${i}" data-k="rows" value="${b.rows}"></td><td><input type="number" min="1" max="60" data-hb="${i}" data-k="cols" value="${b.cols}"></td><td><input type="number" min="0" max="200" data-hb="${i}" data-k="x" value="${b.x}"></td><td><input type="number" min="0" max="200" data-hb="${i}" data-k="y" value="${b.y}"></td><td><input data-hb="${i}" data-k="table" value="${esc(b.table)}" placeholder="（無）"></td><td class="nw"><button class="x2" data-bu="${i}" aria-label="上移">↑</button><button class="x2" data-bd="${i}" aria-label="下移">↓</button><button class="x2" data-bx="${i}" aria-label="刪除">×</button></td></tr>`).join('');
+  const res = h.reserved.map((v, i) => `<tr><td><select data-hr="${i}" data-k="b">${h.blocks.map((b, j) => `<option value="${j}" ${j === v.b ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></td><td><input type="number" min="1" data-hr="${i}" data-k="row" value="${v.row}"></td><td><input type="number" min="1" data-hr="${i}" data-k="from" value="${v.from}"></td><td><input type="number" min="1" data-hr="${i}" data-k="to" value="${v.to}"></td><td><input data-hr="${i}" data-k="label" value="${esc(v.label)}"></td><td><button class="x2" data-rx="${i}" aria-label="刪除">×</button></td></tr>`).join('');
+  return `<details class="panel" id="hallbox" ${hallDraft || !S().hall ? 'open' : ''}><summary><b>會場設定</b>　<span class="muted">${h.blocks.length} 區・保留 ${h.reserved.reduce((n, v) => n + v.to - v.from + 1, 0)} 席${hallDraft ? '・<b style="color:var(--saf)">有變更尚未儲存</b>' : ''}</span></summary>
+    <div class="hallimg"><label class="btn pri" for="hallimg">📷 上傳會場圖，自動辨識</label><input type="file" id="hallimg" accept="image/*" hidden>
+      <span class="muted">Excel 畫的會場席位圖截圖或照片都可以：自動找出座位區、每區幾排幾位、桌子與框起來的保留座，填進下表給你核對。</span></div>
+    <div id="hallprev">${hallImgHtml()}</div>
+    <p class="muted">一區一列，<b>由上往下就是入座順序</b>：席位依上台順序，先坐滿第一區再坐下一區。第 1 排靠舞台、1 號在最左邊。「左右／上下位置」只影響畫圖（以座位格計，前排上下＝0、後排約 14）。</p>
+    <div class="hscroll"><table class="hall"><thead><tr><th>#</th><th>區名</th><th>排數</th><th>每排</th><th>左右</th><th>上下</th><th>前方桌子</th><th></th></tr></thead><tbody>${blocks}</tbody></table></div>
+    <div class="tools"><button class="btn" id="hbadd">＋ 新增區塊</button></div>
+    <h4>保留座（不配給受獎人：理監事、貴賓、行動不便者…）</h4>
+    <div class="hscroll"><table class="hall"><thead><tr><th>區</th><th>排</th><th>從</th><th>到</th><th>標示</th><th></th></tr></thead><tbody>${res}</tbody></table></div>
+    <div class="tools"><button class="btn" id="hradd">＋ 新增保留座</button></div>
+    <h4>配位規則</h4>
+    <div class="row"><label>舞台文字 <input id="hstage" value="${esc(h.stage)}" style="width:12em"></label>
+      <label><input type="checkbox" id="hnew" ${+h.newRow ? 'checked' : ''}> 每個獎項從新的一排開始（引導員好分工）</label>
+      <label>同一組代號 <input id="hgroups" value="${esc(h.groups)}" placeholder="JK,LMN" style="width:8em"></label></div>
+    <p class="muted">「同一組」的代號當成同一個獎項一起排（交接的現任 J 與新任 K 交錯上台）。座位不夠時自動改成接著坐。不出席的獎不配座位。</p>
+    <div class="tools"><button class="btn pri" id="hsave" ${hallDraft ? '' : 'disabled'}>儲存會場設定</button><button class="btn" id="hdef">套用預設會場（1740 席）</button><button class="btn" id="hcancel" ${hallDraft ? '' : 'hidden'}>放棄變更</button></div></details>`;
+}
+let hallImgMsg = '';
+function hallImgHtml() {
+  const src = load('lb-hallimg');
+  return (hallImgMsg ? `<p class="${/失敗|找不到/.test(hallImgMsg) ? 'warn' : 'muted'}" role="status">${esc(hallImgMsg)}</p>` : '') + (src && /^data:image\/jpeg;base64,/.test(src) ? `<details ${hallImgMsg ? 'open' : ''}><summary class="muted">上次上傳的會場圖（藍框＝辨識到的區塊與入座順序）</summary><div class="mapbox" style="max-height:none;margin-top:6px"><img src="${esc(src)}" alt="會場圖辨識結果" style="width:100%;display:block"></div></details>` : '');
+}
+async function readHallImage(file) {
+  if (!file) return;
+  if (!/^image\//.test(file.type)) { hallImgMsg = '辨識失敗：請上傳圖片（PNG、JPG）。PDF 請先截圖。'; return renderSeatAdmin(); }
+  if (!window.HallDetect) { hallImgMsg = '辨識元件尚未載入，請重新整理再試'; return renderSeatAdmin(); }
+  toast('辨識中…');
+  const url = URL.createObjectURL(file), img = new Image();
+  try { img.src = url; await img.decode(); } catch (e) { hallImgMsg = '辨識失敗：這個圖檔打不開'; URL.revokeObjectURL(url); return renderSeatAdmin(); }
+  let res;
+  try { res = HallDetect.analyse(img); } catch (e) { res = null; }
+  URL.revokeObjectURL(url);
+  if (!res || !res.blocks.length) { hallImgMsg = '找不到座位區塊：座位區請用淡色色塊（例如淡橘、淡藍）畫，背景留白，再試一次。'; return renderSeatAdmin(); }
+  const cur = SeatMap.normHall(hallDraft || hallOf());
+  hallDraft = SeatMap.normHall({ stage: cur.stage, newRow: cur.newRow, groups: cur.groups,
+    blocks: res.blocks.map(b => ({ name: b.name, rows: b.rows, cols: b.cols, x: b.x, y: b.y, table: b.table })), reserved: res.reserved });
+  try {
+    const ov = HallDetect.overlay(res), k = Math.min(1, 1400 / ov.width), c = document.createElement('canvas');
+    c.width = Math.round(ov.width * k); c.height = Math.round(ov.height * k); c.getContext('2d').drawImage(ov, 0, 0, c.width, c.height);
+    save('lb-hallimg', c.toDataURL('image/jpeg', 0.8));
+  } catch (e) {}
+  const seatsN = hallDraft.blocks.reduce((n, b) => n + b.rows * b.cols, 0), resN = hallDraft.reserved.reduce((n, v) => n + v.to - v.from + 1, 0);
+  hallImgMsg = `辨識到 ${hallDraft.blocks.length} 區、共 ${seatsN} 席${resN ? `，框起來的保留座 ${resN} 席（標示先填「保留」，請改成理監事等）` : ''}${res.gridOK ? '' : '；圖上看不到格線，排數與每排座位是估的，請特別核對'}。請對照下表與圖核對，桌子文字可補上（例如長條桌x5），沒問題再按「儲存會場設定」。`;
+  smSig = ''; renderSeatAdmin(); const hb = $('#hallbox'); if (hb) { hb.open = true; hb.scrollIntoView({ block: 'start' }); }
+  toast('辨識完成，請核對後儲存');
+}
+function pubPanel() {
+  const un = seatUnpublished();
+  const when = S().pubAt ? `${new Date(S().pubAt).getMonth() + 1}/${new Date(S().pubAt).getDate()} ${hhmm(S().pubAt)}・${esc(S().pubBy || '')}` : '';
+  const why = [hallDraft ? '會場設定未儲存' : '', myDraft() ? '席位調整未儲存' : '', !isAuto() ? '拉班夥伴目前不是看自動配位' : ''].filter(Boolean).join('、');
+  return `<div class="panel pubbar ${un ? 'un' : ''}" id="pubbar"><div><b>拉班夥伴的席位圖</b>：${S().pubAt ? `${when} 發佈的版本` : '尚未發佈'}${un ? `<br><span class="pubwarn">這裡有變更還沒發佈${why ? '（' + esc(why) + '，發佈時會一起儲存）' : ''}，拉班夥伴看到的還是舊的。</span>` : '<br><span class="muted">和這裡一致。</span>'}</div>
+    <button class="btn pri" id="pubseat" ${un ? '' : 'disabled'}>發佈給拉班夥伴</button></div>`;
+}
+function bindPub() {
+  const b = $('#pubseat'); if (!b) return;
+  b.onclick = async () => {
+    if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '確定發佈？再按一次'; setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = '發佈給拉班夥伴'; } }, 4000); return; }
+    b.disabled = true; b.textContent = '發佈中…';
+    const set = { publish: true };
+    if (hallDraft) set.hall = JSON.stringify(SeatMap.normHall(hallDraft));
+    const d = myDraft(); if (d) { set.moves = JSON.stringify(d); set.movesRev = Number(S().movesRev || 0); }
+    try {
+      const r = await call({ a: 'admin', k: cfg.key, set }, true);
+      if (r.ok) { applyState(r); hallDraft = null; seatDraft = null; save('lb-seatdraft', null); seatConflict = null; seatMsg = ''; smSig = ''; toast('已發佈・拉班夥伴的席位圖幾秒內更新'); return render(); }
+      if (r.err === 'moves_conflict') { applyState(r); seatConflict = d; seatDraft = null; save('lb-seatdraft', null); seatMsg = '別的組長先儲存了調整，已載入最新版'; smSig = ''; toast('沒有發佈：別的組長剛儲存了調整，請先「合併我的調整」'); return render(); }
+      throw new Error(r.err);
+    } catch (e) { toast('發佈失敗：' + (e.message === 'bad_action' || e.message === 'admin_only' ? '請確認 Apps Script 已部署新版本、這組碼有後台權限' : '請確認網路後再按一次')); b.disabled = false; b.textContent = '發佈給拉班夥伴'; delete b.dataset.sure; }
+  };
+}
+function renderSeatAdmin(hl) {
+  const I = ensureAuto();
+  SeatMap.setReadonly(false); SeatMap.setMarks(null); SeatMap.setQuery('');
+  $('#main').innerHTML = `<h2>席位圖 <span class="muted" style="font-size:16px;font-weight:500">自動配位</span></h2>
+  ${pubPanel()}
+  <div class="sstats" id="seatstats"></div><div class="warnbox" id="seatwarn" hidden></div>
+  ${hallPanel()}
+  <div class="tools"><button class="btn" id="smpa" ${I && I.fit ? '' : 'disabled'}>開啟列印頁（全部梯次，一梯一頁）</button><button class="btn" id="smp1">只印目前梯次</button><button class="btn pri" id="smxlsx" ${I && I.fit ? '' : 'disabled'}>下載席位圖 Excel</button><button class="btn" id="smcsv" ${I && I.fit ? '' : 'disabled'}>下載梯次席位表 CSV</button><button class="btn pri" id="smmerge" hidden>合併我的調整</button></div>`;
+  $('#main').append(smHost);
+  seatStats(); bindHall();
+  bindPub();
+  const title = () => '拉班席位圖';
+  const openHtml = html => { const w = window.open(URL.createObjectURL(new Blob([html], { type: 'text/html' })), '_blank'); if (!w) toast('瀏覽器擋住了新分頁，請允許彈出視窗'); };
+  $('#smpa').onclick = () => openHtml(SeatMap.printHTML(title(), 'all'));
+  $('#smp1').onclick = () => SeatMap.hasSel() && openHtml(SeatMap.printHTML(title(), 'one'));
+  $('#smxlsx').onclick = () => {
+    if (!window.SeatXLSX) return toast('Excel 元件尚未載入，請重新整理');
+    const d = new Date(), pz = x => String(x).padStart(2, '0');
+    const blob = SeatXLSX.build(SeatMap.exportData(), { title: '拉班席位圖', colors: AWARD_COLORS, noteOf: c => (A[c] ? [A[c].noteLabel ? A[c].noteLabel + '：' + A[c].note : A[c].note, A[c].absent ? A[c].absentText : ''].filter(Boolean).join('　') : '') });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `拉班席位圖_${d.getFullYear()}${pz(d.getMonth() + 1)}${pz(d.getDate())}-${pz(d.getHours())}${pz(d.getMinutes())}.xlsx`;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toast(myDraft() ? 'Excel 已下載（含尚未儲存的調整）' : 'Excel 已下載');
+  };
+  $('#smcsv').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([SeatMap.csv()], { type: 'text/csv' })); a.download = '梯次席位表.csv'; document.body.appendChild(a); a.click(); a.remove(); };
+  $('#smmerge').onclick = () => { const m = Object.assign({}, movesOf(), seatConflict); seatConflict = null; seatDraft = { rev: Number(S().movesRev || 0), moves: m }; save('lb-seatdraft', seatDraft); seatMsg = '已合併，有衝突的位置會略過；確認後按「儲存」'; smLocal++; ensureAuto(); SeatMap.setMoves(m); seatStats(); };
+  smHost.onclick = e => { if (e.target.closest('[data-a="sel"],[data-a="prev"],[data-a="next"],[data-a="all"]')) setTimeout(seatStats); };
+  smHost.onchange = () => setTimeout(seatStats);
+  const hp = hl && pidOfCode(normSeat(hl)); if (hp) SeatMap.setQuery(P[hp].seat, true);
+  bind();
+}
+function bindHall() {
+  const box = $('#hallbox'); if (!box) return;
+  const hi = $('#hallimg'); if (hi) hi.onchange = () => readHallImage(hi.files[0]);
+  const h = () => (hallDraft = hallDraft || SeatMap.normHall(hallOf()));
+  const changed = () => { hallDraft = SeatMap.normHall(hallDraft); smSig = ''; ensureAuto(); SeatMap.render(); seatStats(); const sv = $('#hsave'); if (sv) sv.disabled = false; const c = $('#hcancel'); if (c) c.hidden = false; };
+  const redraw = () => { const open = box.open; box.outerHTML = hallPanel(); $('#hallbox').open = open || true; bindHall(); };
+  box.oninput = e => {
+    const d = e.target.dataset;
+    if (d.hb != null) { const b = h().blocks[+d.hb]; b[d.k] = d.k === 'name' || d.k === 'table' ? e.target.value : (+e.target.value || 0); }
+    else if (d.hr != null) { const v = h().reserved[+d.hr]; v[d.k] = d.k === 'label' ? e.target.value : (+e.target.value || 0); }
+    else if (e.target.id === 'hstage') h().stage = e.target.value;
+    else if (e.target.id === 'hgroups') h().groups = e.target.value;
+    else if (e.target.id === 'hnew') h().newRow = e.target.checked ? 1 : 0;
+    else return;
+    changed();
+  };
+  box.onclick = e => {
+    const d = e.target.dataset, x = h(), bl = x.blocks;
+    const swap = (i, j) => { if (j < 0 || j >= bl.length) return false; [bl[i], bl[j]] = [bl[j], bl[i]]; x.reserved.forEach(v => { if (v.b === i) v.b = j; else if (v.b === j) v.b = i; }); return true; };
+    if (d.bu != null) swap(+d.bu, +d.bu - 1); else if (d.bd != null) swap(+d.bd, +d.bd + 1);
+    else if (d.bx != null) { if (bl.length <= 1) return toast('至少要有一區'); const i = +d.bx; bl.splice(i, 1); x.reserved = x.reserved.filter(v => v.b !== i).map(v => Object.assign(v, { b: v.b > i ? v.b - 1 : v.b })); }
+    else if (d.rx != null) x.reserved.splice(+d.rx, 1);
+    else if (e.target.id === 'hbadd') bl.push({ name: '新區塊', rows: 6, cols: 15, x: 0, y: Math.max(...bl.map(b => b.y + b.rows)) + 2, table: '' });
+    else if (e.target.id === 'hradd') x.reserved.push({ b: 0, row: 1, from: 1, to: 1, label: '保留' });
+    else if (e.target.id === 'hsave') { const j = JSON.stringify(SeatMap.normHall(hallDraft)); return adminSet({ hall: j }, '會場設定已儲存', () => { hallDraft = null; }); }
+    else if (e.target.id === 'hdef') { hallDraft = SeatMap.normHall(null); }
+    else if (e.target.id === 'hcancel') { hallDraft = null; smSig = ''; return renderSeatAdmin(); }
+    else return;
+    changed(); redraw();
+  };
+}
+async function adminSet(set, msg, ok) {
+  toast('儲存中…');
+  try {
+    const r = await call({ a: 'admin', k: cfg.key, set }, true);
+    if (!r.ok) throw new Error(r.err);
+    applyState(r); if (ok) ok(); smSig = ''; render(); toast(msg + '・大家的手機幾秒內更新');
+  } catch (e) { toast('儲存失敗：' + (e.message === 'bad_action' ? '試算表上的 Apps Script 是舊版，請部署新版本' : '請確認網路後再按一次')); }
+}
+async function saveSeatMoves(m) {
+  SeatMap.setStatus('儲存中…');
+  try {
+    const r = await call({ a: 'admin', k: cfg.key, set: { moves: JSON.stringify(m), movesRev: Number(S().movesRev || 0) } }, true);
+    if (r.ok) { applyState(r); seatDraft = null; save('lb-seatdraft', null); seatConflict = null; seatMsg = `已儲存 ${Object.keys(m).length} 席調整，拉班人員的手機幾秒內更新`; smSig = ''; ensureAuto(); SeatMap.setStatus(seatStatusText()); seatStats(); return; }
+    if (r.err === 'moves_conflict') { applyState(r); seatConflict = m; seatDraft = null; save('lb-seatdraft', null); seatMsg = '別的組長先儲存了，已載入最新版'; smSig = ''; ensureAuto(); SeatMap.setMoves(movesOf()); seatStats(); return; }
+    throw new Error(r.err);
+  } catch (e) { seatMsg = ''; SeatMap.setStatus('儲存失敗：' + (e.message === 'admin_only' ? '這組碼沒有後台權限' : '請確認網路後再按一次（調整仍暫存在這台裝置）')); }
+}
+
 /* ---------- 資料待確認 ---------- */
 function renderMiss() {
   const miss = D.awards.filter(a => st[a.code]?.s === 'miss');
@@ -628,7 +854,8 @@ function renderAdmin() {
     <div class="tools"><button class="btn" id="za">＋ 新增區域</button></div></div>
   <div class="tools" id="svbar" style="position:sticky;bottom:calc(10px + env(safe-area-inset-bottom,0px))" ${dirtyAdmin ? '' : 'hidden'}><button class="btn pri" id="sv">儲存分工與區域</button></div>
   <div class="panel"><h3 style="margin-top:0">席位圖</h3>
-    <div class="row">${['無', 'Excel', '圖片'].map(t => `<button class="btn ${S().mapType === t ? 'on' : ''}" data-mt="${t}">${t === 'Excel' ? 'Excel 座位表' : t === '圖片' ? '圖片／PDF' : '不使用'}</button>`).join('')}</div>
+    <div class="row">${['無', AUTO, 'Excel', '圖片'].map(t => `<button class="btn ${S().mapType === t ? 'on' : ''}" data-mt="${t}">${t === 'Excel' ? 'Excel 座位表' : t === '圖片' ? '圖片／PDF' : t === AUTO ? '自動配位' : '不使用'}</button>`).join('')}</div>
+    ${S().mapType === AUTO ? `<p class="muted">依會場區塊自動把每位受獎人的席位配到實體座位（區－排－號），拉班人員的席位圖與拉班單都會顯示「前3區 5排7號」。會場、保留座與手動調整請到 <a href="#map">席位圖</a> 分頁。</p>` : ''}
     ${S().mapType === 'Excel' ? gridPanel() : ''}
     ${S().mapType === '圖片' ? `<p class="muted">上傳會場平面圖（JPG、PNG 或 PDF 第一頁）。上傳後，逐排點「第一個座位」和「最後一個座位」，系統會自動推算中間每個座位的位置。已標 ${marked.size}/${groups.length} 排。</p>
       <div class="row"><input type="file" id="mf" accept="image/*,application/pdf"><span class="muted" id="mfs"></span></div>

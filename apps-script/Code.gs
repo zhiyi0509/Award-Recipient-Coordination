@@ -7,7 +7,9 @@
  *
  * 試算表分頁：
  *   總表、A-…、B-…（原本的拉班表，照舊維護）
- *   _設定        活動碼、管理碼、目前梯次、提前梯數、席位圖類型、席位圖檔案ID、分工模式（分工／同一畫面）
+ *   _設定        活動碼、管理碼、目前梯次、提前梯數、席位圖類型、席位圖檔案ID、分工模式（分工／同一畫面）、
+ *                會場設定（自動配位的區塊與保留座 JSON）、席位調整（手動調整 JSON）、席位調整版本、
+ *                發佈會場設定／發佈席位調整／發佈時間／發佈人（拉班夥伴看到的席位圖；後台按「發佈給拉班夥伴」才更新）
  *   _管理者      姓名 | 管理碼            （組長／管理者，每人一組碼；刪掉那列就停用）
  *   _工作人員    姓名 | 方式(梯次/區域) | 範圍(逗號分隔)
  *   _區域        區域名稱 | 席位群組(逗號分隔，例如 B-1,B-2)
@@ -112,7 +114,7 @@ function auth_() {
   if (hit) { const a = JSON.parse(hit); if (a.sv === sv) return a; }
   // 設定改過（版本號變了）就重讀；版本號在讀試算表「之前」取得，所以快取裡的設定一定不比版本號舊
   const a = { sv, s: readSettings_(), mgrs: rows_(SH.mgr).map(r => [r[0], r[1]]) };
-  c.put('auth', JSON.stringify(a), 30);
+  try { c.put('auth', JSON.stringify(a), 30); } catch (e) { /* 會場設定很大、超過快取上限（100KB）時就不快取，改為每次讀試算表 */ }
   return a;
 }
 function sv_() {
@@ -124,8 +126,9 @@ function sv_() {
 function writeSetting_(k, v) {
   const sh = SpreadsheetApp.getActive().getSheetByName(SH.set);
   const rows = sh.getDataRange().getValues();
-  for (let i = 1; i < rows.length; i++) if (rows[i][0] === k) { sh.getRange(i + 1, 2).setValue(v); return; }
-  sh.appendRow([k, v]);
+  // 以純文字寫入：時間、JSON、數字碼都原樣保存（不被試算表自動轉成日期或科學記號）
+  for (let i = 1; i < rows.length; i++) if (rows[i][0] === k) { sh.getRange(i + 1, 2).setNumberFormat('@').setValue(String(v)); return; }
+  sh.appendRow([k, '']); sh.getRange(sh.getLastRow(), 2).setNumberFormat('@').setValue(String(v));
 }
 function rows_(name) {
   const sh = SpreadsheetApp.getActive().getSheetByName(name);
@@ -150,7 +153,9 @@ function state_(s, svIn) {
   return Object.assign({
     sv,
     dv: Number(PropertiesService.getScriptProperties().getProperty('dv') || 0),   // 受獎資料版本：後台按「重新讀取試算表」就 +1，手機自動重抓
-    settings: { current: s['目前梯次'] || '', ahead: Number(s['提前梯數'] || 3), mapType: s['席位圖類型'] || '無', mapFile: s['席位圖檔案ID'] || '', split: s['分工模式'] === '同一畫面' ? '同一畫面' : '分工' },
+    settings: { current: s['目前梯次'] || '', ahead: Number(s['提前梯數'] || 3), mapType: s['席位圖類型'] || '無', mapFile: s['席位圖檔案ID'] || '', split: s['分工模式'] === '同一畫面' ? '同一畫面' : '分工',
+      hall: s['會場設定'] || '', moves: s['席位調整'] || '', movesRev: Number(s['席位調整版本'] || 0),
+      pubHall: s['發佈會場設定'] || '', pubMoves: s['發佈席位調整'] || '', pubAt: s['發佈時間'] || '', pubBy: s['發佈人'] || '' },
   }, heavy);
 }
 function bump_(key) {
@@ -229,6 +234,30 @@ function mark_(ops) {
 /* ---------------- 後台 ---------------- */
 function adminSave_(set, who) {
   const ss = SpreadsheetApp.getActive();
+  if (set.moves != null) {
+    // 自動配位的手動調整：用版本號擋住「兩位組長同時調整、後存的蓋掉先存的」
+    const lock = LockService.getScriptLock(); lock.waitLock(20000);
+    try {
+      const cur = Number(readSettings_()['席位調整版本'] || 0);
+      if (Number(set.movesRev || 0) !== cur) return Object.assign({ ok: false, err: 'moves_conflict' }, state_(readSettings_()));
+      let mv = {}; try { mv = JSON.parse(String(set.moves || '{}')); } catch (e) { throw new Error('bad_moves'); }
+      const clean = {};
+      Object.keys(mv || {}).forEach(k => { const v = mv[k]; if (/^[A-Z]-\d+-\d+$/.test(k) && v) clean[k] = { b: Math.max(0, v.b | 0), r: Math.max(1, v.r | 0), c: Math.max(1, v.c | 0) }; });
+      writeSetting_('席位調整', JSON.stringify(clean));
+      writeSetting_('席位調整版本', cur + 1);
+    } finally { lock.releaseLock(); }
+  }
+  if (set.hall != null) { try { JSON.parse(String(set.hall)); } catch (e) { throw new Error('bad_hall'); } writeSetting_('會場設定', String(set.hall)); }
+  if (set.publish) {
+    // 把後台目前的會場與席位調整複製成「發佈版」，拉班夥伴的席位圖改看這一版
+    const cur = readSettings_();
+    writeSetting_('發佈會場設定', cur['會場設定'] || '');
+    writeSetting_('發佈席位調整', cur['席位調整'] || '');
+    writeSetting_('發佈時間', new Date().toISOString());
+    writeSetting_('發佈人', who);
+    writeSetting_('席位圖類型', '自動配位');
+    ss.toast('席位圖由「' + who + '」發佈給拉班夥伴', '拉班夥伴', 5);
+  }
   ss.toast('後台設定由「' + who + '」更新', '拉班夥伴', 5);
   if (set.current != null) writeSetting_('目前梯次', set.current);
   if (set.ahead != null) writeSetting_('提前梯數', Math.max(0, Math.min(20, Number(set.ahead) || 0)));
