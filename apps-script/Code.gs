@@ -52,8 +52,15 @@ function doPost(e) {
   return handle_(body);
 }
 
+// 一次請求只向快取讀一次（版本號、設定、紀錄版本、最近紀錄一起拿），省下好幾次來回
+let PRE_ = null;
+function cget_(k) {
+  if (PRE_) return k in PRE_ ? PRE_[k] : null;
+  return CacheService.getScriptCache().get(k);
+}
 function handle_(p) {
   try {
+    PRE_ = CacheService.getScriptCache().getAll(['sv', 'auth', 'ver', 'ops']);
     // 設定與管理碼放快取 30 秒：30 支手機每幾秒同步一次，不必每次都去讀試算表
     const a = auth_(), s = a.s;   // auth_ 先讀版本號再讀設定，避免拿到「新版本號＋舊設定」
     const k = String(p.k || '').trim();
@@ -68,7 +75,7 @@ function handle_(p) {
       case 'boot': return out_(Object.assign({ ok: true, role, adminName, sheets: readAwardSheets_() }, state_(s, a.sv), statusAll_()));
       case 'poll': {   // 有待傳的按鈕就順便寫入，一次來回完成「送出＋同步」
         let ops = p.ops; if (typeof ops === 'string') { try { ops = JSON.parse(ops); } catch (e) { ops = null; } }
-        if (Array.isArray(ops) && ops.length) mark_(ops);
+        if (Array.isArray(ops) && ops.length) { mark_(ops); PRE_ = null; }   // 剛寫入，快取已變，改為直接讀
         return out_(Object.assign(poll_(Number(p.v || 0), Number(p.sv || 0), s, a.sv), { marked: true }));
       }
       case 'mark': return out_(mark_(p.ops || []));
@@ -103,15 +110,15 @@ function readSettings_() {
   return o;
 }
 function auth_() {
-  const sv = sv_(), c = CacheService.getScriptCache(), hit = c.get('auth');
+  const sv = sv_(), c = CacheService.getScriptCache(), hit = cget_('auth');
   if (hit) { const a = JSON.parse(hit); if (a.sv === sv) return a; }
   // 設定改過（版本號變了）就重讀；版本號在讀試算表「之前」取得，所以快取裡的設定一定不比版本號舊
   const a = { sv, s: readSettings_(), mgrs: rows_(SH.mgr).map(r => [r[0], r[1]]) };
-  c.put('auth', JSON.stringify(a), 30);
+  try { c.put('auth', JSON.stringify(a), 30); } catch (e) { /* 會場設定很大、超過快取上限（100KB）時就不快取，改為每次讀試算表 */ }
   return a;
 }
 function sv_() {
-  const c = CacheService.getScriptCache(), hit = c.get('sv');
+  const c = CacheService.getScriptCache(), hit = cget_('sv');
   if (hit !== null) return Number(hit);
   const v = Number(PropertiesService.getScriptProperties().getProperty('sv') || 0);
   c.put('sv', String(v), 21600); return v;
@@ -152,6 +159,7 @@ function state_(s, svIn) {
   }, heavy);
 }
 function bump_(key) {
+  PRE_ = null;
   const p = PropertiesService.getScriptProperties();
   const v = Number(p.getProperty(key) || 0) + 1; p.setProperty(key, String(v));
   CacheService.getScriptCache().putAll({ [key]: String(v) }, 21600); CacheService.getScriptCache().remove('auth');
@@ -171,7 +179,7 @@ function statusAll_() {
 }
 function poll_(v, sv, s, curSv) {
   const c = CacheService.getScriptCache();
-  const cv = c.get('ver');
+  const cv = cget_('ver');
   let ver, ops;
   if (cv === null) { const all = logRows_(); ver = all.length; c.put('ver', String(ver), 21600); ops = all.slice(Math.min(v, ver)).map(op_); }
   else ver = Number(cv);
@@ -181,7 +189,7 @@ function poll_(v, sv, s, curSv) {
   if (ops) { /* 已讀 */ }
   else if (ver === v) ops = [];
   else {
-    const cached = JSON.parse(c.get('ops') || 'null');   // {from, ops}
+    const cached = JSON.parse(cget_('ops') || 'null');   // {from, ops}
     if (cached && cached.from <= v) ops = cached.ops.slice(v - cached.from);
     else ops = logRows_().slice(v).map(op_);
   }
@@ -190,34 +198,36 @@ function poll_(v, sv, s, curSv) {
   return res;
 }
 function mark_(ops) {
-  // 寫入要排隊（加鎖），所以鎖裡面只做最少的事：讀一次最後列號、寫一次、更新快取。
-  // 不再每次重讀整張 _狀態（紀錄越多會越慢）。
+  // 寫入要排隊（加鎖）。鎖裡面不碰試算表的讀取：用快取裡的「已寫到第幾列」分配列號，
+  // 每筆一定寫到不同列（不會互相蓋掉），鎖只佔用零點幾秒，50 支手機同時按也不會排隊逾時。
   const valid = (ops || []).filter(o => o && o.id && /^[A-Z]-\d+-\d+$/.test(o.code) && ['out', 'miss', ''].includes(o.s));
   const c = CacheService.getScriptCache();
   if (!valid.length) { const v = c.get('ver'); return { ok: true, ver: v === null ? logRows_().length : Number(v) }; }
   const lock = LockService.getScriptLock();
-  lock.waitLock(20000);
+  lock.waitLock(25000);
   try {
     const got = c.getAll(['ids', 'ops', 'ver', 'fmt']);
     const sh = SpreadsheetApp.getActive().getSheetByName(SH.log);
     if (!got.fmt) { sh.getRange('A:E').setNumberFormat('@'); c.put('fmt', '1', 21600); }   // 時間、編號存成文字，不被轉成日期
-    const last = sh.getLastRow();
+    let base;   // 目前已有幾筆紀錄（不含標題列）
+    if (got.ver != null) base = Number(got.ver);
+    else { SpreadsheetApp.flush(); base = sh.getLastRow() - 1; }   // 快取不見了才讀試算表
     // 防重送：離線補傳可能送兩次，以 opId 去重
     let seen;
     if (got.ids) seen = new Set(JSON.parse(got.ids));
     else {
-      seen = new Set(); const n = Math.min(2000, last - 1);
-      if (n > 0) sh.getRange(last - n + 1, 5, n, 1).getDisplayValues().forEach(r => seen.add(r[0]));
+      seen = new Set(); const n = Math.min(2000, base);
+      if (n > 0) sh.getRange(base - n + 2, 5, n, 1).getDisplayValues().forEach(r => seen.add(r[0]));
     }
     const fresh = valid.filter(o => !seen.has(o.id));
     const rows = fresh.map(o => [String(o.t || new Date().toISOString()), o.code, o.s, String(o.by || '').slice(0, 30), o.id]);
-    if (rows.length) { sh.getRange(last + 1, 1, rows.length, 5).setValues(rows); fresh.forEach(o => seen.add(o.id)); }
-    const ver = last - 1 + rows.length;
+    if (rows.length) { sh.getRange(base + 2, 1, rows.length, 5).setValues(rows); fresh.forEach(o => seen.add(o.id)); }
+    const ver = base + rows.length;
     // 最近 400 筆放快取，讓 poll 不必讀試算表：快取接得上就直接接，接不上才讀最後 400 列
     const cached = got.ops ? JSON.parse(got.ops) : null;
     let tail;
-    if (cached && cached.from + cached.ops.length === last - 1) tail = cached.ops.concat(rows.map(op_)).slice(-400);
-    else { const n = Math.min(400, ver); tail = n > 0 ? sh.getRange(ver - n + 2, 1, n, 5).getDisplayValues().map(op_) : []; }
+    if (cached && cached.from + cached.ops.length === base) tail = cached.ops.concat(rows.map(op_)).slice(-400);
+    else { SpreadsheetApp.flush(); const n = Math.min(400, ver); tail = n > 0 ? sh.getRange(ver - n + 2, 1, n, 5).getDisplayValues().map(op_) : []; }
     c.putAll({ ver: String(ver), ops: JSON.stringify({ from: ver - tail.length, ops: tail }), ids: JSON.stringify([...seen].slice(-2000)) }, 21600);
     return { ok: true, ver };
   } finally { lock.releaseLock(); }

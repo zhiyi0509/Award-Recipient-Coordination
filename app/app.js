@@ -77,7 +77,9 @@ function saveBoot() { if (!save('lb-boot', boot)) { /* 太大存不下時至少�
 function rebuildStatus() {
   st = {};
   const put = o => { if (o.s) st[o.code] = { s: o.s, by: o.by, t: o.t }; else delete st[o.code]; };
-  serverOps.forEach(put);
+  // 同一個按鈕（同一個 id）若被重送而出現兩次，只算第一次，避免舊的按鈕蓋掉後來的取消
+  const once = new Set();
+  serverOps.forEach(o => { if (o.id && once.has(o.id)) return; once.add(o.id); put(o); });
   const sent = new Set(serverOps.map(o => o.id));
   queue = queue.filter(o => !sent.has(o.id));
   queue.forEach(put);
@@ -105,7 +107,11 @@ async function flush() {
   const r = await call({ a: 'mark', k: cfg.key, ops }, true);
   if (!r.ok) throw new Error(r.err);
 }
-let timer, fails = 0;
+let timer, fails = 0, quiet = 0, lastTouch = Date.now();
+['pointerdown', 'keydown', 'scroll'].forEach(ev => addEventListener(ev, () => {
+  const wasIdle = Date.now() - lastTouch > 60000 && quiet >= 3; lastTouch = Date.now();
+  if (wasIdle && online && !document.hidden) { quiet = 0; clearTimeout(timer); timer = setTimeout(sync, 200); }   // 拿起手機馬上補同步一次
+}, { passive: true, capture: true }));
 async function sync() {
   clearTimeout(timer);
   try {
@@ -123,11 +129,13 @@ async function sync() {
     save('lb-ops', serverOps); save('lb-ver', ver);
     rebuildStatus(); save('lb-queue', queue);
     if (changed) refresh();
-    fails = 0;
+    fails = 0; quiet = changed ? 0 : quiet + 1;
   } catch (e) { online = false; fails++; }
   setNet();
   // 每台手機錯開一點時間；連不上或後端忙碌時逐步放慢（5→10→20→30 秒），不會一起狂打後端
-  const wait = !online ? Math.min(30000, 5000 * 2 ** Math.min(3, fails - 1)) : document.hidden ? 15000 : 3500;
+  // 沒在操作（1 分鐘沒碰螢幕）而且最近幾次都沒有新消息 → 放慢到 8 秒；一碰螢幕或有人按了按鈕就恢復
+  const idle = Date.now() - lastTouch > 60000 && quiet >= 3;
+  const wait = !online ? Math.min(30000, 5000 * 2 ** Math.min(3, fails - 1)) : document.hidden ? 15000 : idle ? 8000 : 3500;
   timer = setTimeout(sync, wait + Math.random() * 1500);
 }
 addEventListener('online', () => sync());
@@ -937,7 +945,7 @@ function renderAdmin() {
 const lt = { n: 30, sec: 60, marks: true, heavy: false, run: false, stop: false, t0: 0, lat: [], latM: [], ok: 0, bad: 0, errs: {}, marked: 0 };
 function loadPanel() {
   return `<div class="panel"><h3 style="margin-top:0">壓力測試（演練時用）</h3>
-    <p class="muted">從這台電腦模擬多支手機同時使用：每支每 3.5～5 秒同步一次，並隨機按「已到授獎區」再取消，用的是真正的試算表後端。<b>典禮進行中不要按。</b><br>「接近實際」：每人約 1 分鐘按一次（30 人約每 2 秒有人按）；「加重」：每人約 20 秒按一次，是實際的 3 倍。</p>
+    <p class="muted">從這台電腦模擬多支手機同時使用：每支每 3.5～5 秒同步一次，並隨機按「已到授獎區」再取消，用的是真正的試算表後端。<b>典禮進行中不要按。</b><br>「接近實際」：每人約 1 分鐘按一次，約 4 成手機沒在操作（每 8 秒同步）；「加重」：全部手機都在操作，每人約 20 秒按一次，是實際的 3 倍。</p>
     <div class="row"><label>模擬 <input id="ltn" type="number" min="1" max="60" value="${lt.n}" style="width:5em"> 支手機</label>
       <label>跑 <input id="lts" type="number" min="20" max="300" value="${lt.sec}" style="width:5em"> 秒</label>
       <label><input id="ltm" type="checkbox" ${lt.marks ? 'checked' : ''}> 也按按鈕（測完要清除）</label>
@@ -981,6 +989,7 @@ async function runLoad() {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const phone = async i => {
     let v = ver, sv = boot.sv || 0, mine = '';
+    const idle = !lt.heavy && i % 5 >= 3;   // 接近實際：約 4 成手機沒在操作（拿著走路、放口袋），每 8 秒同步一次
     await sleep(Math.random() * 4000);
     while (Date.now() < end && !lt.stop) {
       let ops = [];
@@ -997,7 +1006,7 @@ async function runLoad() {
       } catch (e) {
         lt.bad++; const k = /Failed to fetch|NetworkError|Load failed/i.test(e.message) ? '連線失敗或被擋（可能是同時太多）' : String(e.message).slice(0, 60); lt.errs[k] = (lt.errs[k] || 0) + 1;
       }
-      await sleep(3500 + Math.random() * 1500);
+      await sleep((idle ? 8000 : 3500) + Math.random() * 1500);
     }
   };
   const onHide = () => { if (document.hidden) lt.hid = true; };
