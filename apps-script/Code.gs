@@ -50,8 +50,15 @@ function doPost(e) {
   return handle_(body);
 }
 
+// 一次請求只向快取讀一次（版本號、設定、紀錄版本、最近紀錄一起拿），省下好幾次來回
+let PRE_ = null;
+function cget_(k) {
+  if (PRE_) return k in PRE_ ? PRE_[k] : null;
+  return CacheService.getScriptCache().get(k);
+}
 function handle_(p) {
   try {
+    PRE_ = CacheService.getScriptCache().getAll(['sv', 'auth', 'ver', 'ops']);
     // 設定與管理碼放快取 30 秒：30 支手機每幾秒同步一次，不必每次都去讀試算表
     const a = auth_(), s = a.s;   // auth_ 先讀版本號再讀設定，避免拿到「新版本號＋舊設定」
     const k = String(p.k || '').trim();
@@ -66,7 +73,7 @@ function handle_(p) {
       case 'boot': return out_(Object.assign({ ok: true, role, adminName, sheets: readAwardSheets_() }, state_(s, a.sv), statusAll_()));
       case 'poll': {   // 有待傳的按鈕就順便寫入，一次來回完成「送出＋同步」
         let ops = p.ops; if (typeof ops === 'string') { try { ops = JSON.parse(ops); } catch (e) { ops = null; } }
-        if (Array.isArray(ops) && ops.length) mark_(ops);
+        if (Array.isArray(ops) && ops.length) { mark_(ops); PRE_ = null; }   // 剛寫入，快取已變，改為直接讀
         return out_(Object.assign(poll_(Number(p.v || 0), Number(p.sv || 0), s, a.sv), { marked: true }));
       }
       case 'mark': return out_(mark_(p.ops || []));
@@ -101,7 +108,7 @@ function readSettings_() {
   return o;
 }
 function auth_() {
-  const sv = sv_(), c = CacheService.getScriptCache(), hit = c.get('auth');
+  const sv = sv_(), c = CacheService.getScriptCache(), hit = cget_('auth');
   if (hit) { const a = JSON.parse(hit); if (a.sv === sv) return a; }
   // 設定改過（版本號變了）就重讀；版本號在讀試算表「之前」取得，所以快取裡的設定一定不比版本號舊
   const a = { sv, s: readSettings_(), mgrs: rows_(SH.mgr).map(r => [r[0], r[1]]) };
@@ -109,7 +116,7 @@ function auth_() {
   return a;
 }
 function sv_() {
-  const c = CacheService.getScriptCache(), hit = c.get('sv');
+  const c = CacheService.getScriptCache(), hit = cget_('sv');
   if (hit !== null) return Number(hit);
   const v = Number(PropertiesService.getScriptProperties().getProperty('sv') || 0);
   c.put('sv', String(v), 21600); return v;
@@ -147,6 +154,7 @@ function state_(s, svIn) {
   }, heavy);
 }
 function bump_(key) {
+  PRE_ = null;
   const p = PropertiesService.getScriptProperties();
   const v = Number(p.getProperty(key) || 0) + 1; p.setProperty(key, String(v));
   CacheService.getScriptCache().putAll({ [key]: String(v) }, 21600); CacheService.getScriptCache().remove('auth');
@@ -166,7 +174,7 @@ function statusAll_() {
 }
 function poll_(v, sv, s, curSv) {
   const c = CacheService.getScriptCache();
-  const cv = c.get('ver');
+  const cv = cget_('ver');
   let ver, ops;
   if (cv === null) { const all = logRows_(); ver = all.length; c.put('ver', String(ver), 21600); ops = all.slice(Math.min(v, ver)).map(op_); }
   else ver = Number(cv);
@@ -176,7 +184,7 @@ function poll_(v, sv, s, curSv) {
   if (ops) { /* 已讀 */ }
   else if (ver === v) ops = [];
   else {
-    const cached = JSON.parse(c.get('ops') || 'null');   // {from, ops}
+    const cached = JSON.parse(cget_('ops') || 'null');   // {from, ops}
     if (cached && cached.from <= v) ops = cached.ops.slice(v - cached.from);
     else ops = logRows_().slice(v).map(op_);
   }
