@@ -77,7 +77,9 @@ function saveBoot() { if (!save('lb-boot', boot)) { /* 太大存不下時至少�
 function rebuildStatus() {
   st = {};
   const put = o => { if (o.s) st[o.code] = { s: o.s, by: o.by, t: o.t }; else delete st[o.code]; };
-  serverOps.forEach(put);
+  // 同一個按鈕（同一個 id）若被重送而出現兩次，只算第一次，避免舊的按鈕蓋掉後來的取消
+  const once = new Set();
+  serverOps.forEach(o => { if (o.id && once.has(o.id)) return; once.add(o.id); put(o); });
   const sent = new Set(serverOps.map(o => o.id));
   queue = queue.filter(o => !sent.has(o.id));
   queue.forEach(put);

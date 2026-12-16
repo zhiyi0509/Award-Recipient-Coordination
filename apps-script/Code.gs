@@ -198,34 +198,36 @@ function poll_(v, sv, s, curSv) {
   return res;
 }
 function mark_(ops) {
-  // 寫入要排隊（加鎖），所以鎖裡面只做最少的事：讀一次最後列號、寫一次、更新快取。
-  // 不再每次重讀整張 _狀態（紀錄越多會越慢）。
+  // 寫入要排隊（加鎖）。鎖裡面不碰試算表的讀取：用快取裡的「已寫到第幾列」分配列號，
+  // 每筆一定寫到不同列（不會互相蓋掉），鎖只佔用零點幾秒，50 支手機同時按也不會排隊逾時。
   const valid = (ops || []).filter(o => o && o.id && /^[A-Z]-\d+-\d+$/.test(o.code) && ['out', 'miss', ''].includes(o.s));
   const c = CacheService.getScriptCache();
   if (!valid.length) { const v = c.get('ver'); return { ok: true, ver: v === null ? logRows_().length : Number(v) }; }
   const lock = LockService.getScriptLock();
-  lock.waitLock(20000);
+  lock.waitLock(25000);
   try {
     const got = c.getAll(['ids', 'ops', 'ver', 'fmt']);
     const sh = SpreadsheetApp.getActive().getSheetByName(SH.log);
     if (!got.fmt) { sh.getRange('A:E').setNumberFormat('@'); c.put('fmt', '1', 21600); }   // 時間、編號存成文字，不被轉成日期
-    const last = sh.getLastRow();
+    let base;   // 目前已有幾筆紀錄（不含標題列）
+    if (got.ver != null) base = Number(got.ver);
+    else { SpreadsheetApp.flush(); base = sh.getLastRow() - 1; }   // 快取不見了才讀試算表
     // 防重送：離線補傳可能送兩次，以 opId 去重
     let seen;
     if (got.ids) seen = new Set(JSON.parse(got.ids));
     else {
-      seen = new Set(); const n = Math.min(2000, last - 1);
-      if (n > 0) sh.getRange(last - n + 1, 5, n, 1).getDisplayValues().forEach(r => seen.add(r[0]));
+      seen = new Set(); const n = Math.min(2000, base);
+      if (n > 0) sh.getRange(base - n + 2, 5, n, 1).getDisplayValues().forEach(r => seen.add(r[0]));
     }
     const fresh = valid.filter(o => !seen.has(o.id));
     const rows = fresh.map(o => [String(o.t || new Date().toISOString()), o.code, o.s, String(o.by || '').slice(0, 30), o.id]);
-    if (rows.length) { sh.getRange(last + 1, 1, rows.length, 5).setValues(rows); fresh.forEach(o => seen.add(o.id)); }
-    const ver = last - 1 + rows.length;
+    if (rows.length) { sh.getRange(base + 2, 1, rows.length, 5).setValues(rows); fresh.forEach(o => seen.add(o.id)); }
+    const ver = base + rows.length;
     // 最近 400 筆放快取，讓 poll 不必讀試算表：快取接得上就直接接，接不上才讀最後 400 列
     const cached = got.ops ? JSON.parse(got.ops) : null;
     let tail;
-    if (cached && cached.from + cached.ops.length === last - 1) tail = cached.ops.concat(rows.map(op_)).slice(-400);
-    else { const n = Math.min(400, ver); tail = n > 0 ? sh.getRange(ver - n + 2, 1, n, 5).getDisplayValues().map(op_) : []; }
+    if (cached && cached.from + cached.ops.length === base) tail = cached.ops.concat(rows.map(op_)).slice(-400);
+    else { SpreadsheetApp.flush(); const n = Math.min(400, ver); tail = n > 0 ? sh.getRange(ver - n + 2, 1, n, 5).getDisplayValues().map(op_) : []; }
     c.putAll({ ver: String(ver), ops: JSON.stringify({ from: ver - tail.length, ops: tail }), ids: JSON.stringify([...seen].slice(-2000)) }, 21600);
     return { ok: true, ver };
   } finally { lock.releaseLock(); }
