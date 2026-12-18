@@ -348,7 +348,7 @@ function bindPointer(){
  * 手機與平板預設放大到「一個座位約 40px」，字看得清楚；選梯次時自動對準這一梯的人。 */
 let panMoved=false;
 const narrow=()=>(el.wrap&&el.wrap.clientWidth||innerWidth)<900;
-const fitW=()=>Math.max(200,el.wrap?el.wrap.clientWidth-2:800);
+const fitW=()=>Math.max(200,el.wrap?el.wrap.clientWidth-2:800);   // .smwrap 設 scrollbar-gutter:stable，捲軸位置永遠保留，這個寬度不會因捲軸出現而變
 const zoomFor=cellPx=>cellPx*W()/(CW*fitW());          // 讓一個座位寬 cellPx 像素需要的倍數
 const readZoom=()=>Math.max(1,zoomFor(narrow()?40:30));
 const maxZoom=()=>Math.max(2,zoomFor(96));
@@ -436,7 +436,8 @@ function bindZoom(){
   w.addEventListener('pointerdown',e=>{if(editing||e.pointerType!=='mouse'||e.button!==0)return;pan={x:e.clientX,y:e.clientY,l:w.scrollLeft,t:w.scrollTop};panMoved=false});
   addEventListener('pointermove',e=>{if(!pan)return;const dx=e.clientX-pan.x,dy=e.clientY-pan.y;if(!panMoved&&Math.hypot(dx,dy)<5)return;panMoved=true;w.classList.add('panning');w.scrollLeft=pan.l-dx;w.scrollTop=pan.t-dy});
   addEventListener('pointerup',()=>{if(!pan)return;pan=null;w.classList.remove('panning');setTimeout(()=>{panMoved=false},0)});
-  if(window.ResizeObserver){let lw=0;new ResizeObserver(()=>{const cw=w.clientWidth;if(cw&&Math.abs(cw-lw)>4){lw=cw;setW()}}).observe(w)}
+  // 只在框本身變寬窄時重算（offsetWidth 不受捲軸出現／消失影響）；用 clientWidth 會因 Windows 捲軸 17px 進入「出現→縮→消失→放」循環而閃爍
+  if(window.ResizeObserver){let lw=0;new ResizeObserver(()=>{const ow=w.offsetWidth;if(ow&&Math.abs(ow-lw)>4){lw=ow;setW()}}).observe(w)}
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&view.classList.contains('full'))view.querySelector('[data-z="full"]').click()});
 }
 

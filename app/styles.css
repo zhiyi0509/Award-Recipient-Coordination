@@ -87,7 +87,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 .chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px;max-height:180px;overflow:auto}
 .login{max-width:420px;margin:8vh auto;display:grid;gap:12px}
 .login input{font-size:22px;text-align:center;letter-spacing:.1em}
-.mapbox{overflow:auto;border:1px solid var(--line);border-radius:12px;max-height:70svh;background:var(--panel);touch-action:pan-x pan-y pinch-zoom}
+.mapbox{overflow:auto;scrollbar-gutter:stable;border:1px solid var(--line);border-radius:12px;max-height:70svh;background:var(--panel);touch-action:pan-x pan-y pinch-zoom}
 .mapin{position:relative;width:100%}
 .mapin img{display:block;width:100%;user-select:none;-webkit-user-drag:none}
 .dot{position:absolute;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:50%;border:2px solid #fff;background:var(--saf)}
@@ -132,7 +132,7 @@ body.wide .wrap{max-width:1320px}
 .smlbl{font-size:16px;font-weight:700}
 .smsum{grid-column:1/-1;color:var(--mute);font-size:14px}
 .smaway{color:var(--bad)}
-.smwrap{overflow:auto;border:1px solid var(--line);border-radius:12px;background:#fff;max-height:74svh;touch-action:pan-x pan-y;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.smwrap{overflow:auto;scrollbar-gutter:stable;border:1px solid var(--line);border-radius:12px;background:#fff;max-height:74svh;touch-action:pan-x pan-y;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
 .smwrap svg{display:block;width:100%;max-width:none;height:auto;user-select:none;-webkit-user-select:none}
 .smwrap.editing svg{touch-action:none}
 .smwrap.editing .st{cursor:grab}
